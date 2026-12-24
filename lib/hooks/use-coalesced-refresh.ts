@@ -1,0 +1,97 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/client";
+
+const COALESCE_MS = 2000;
+const DEFAULT_MIN_INTERVAL_MS = 60_000;
+const DEFAULT_FALLBACK_INTERVAL_MS = 30 * 60_000;
+
+interface Options {
+    /** Performs the actual (targeted) refresh. Called at most once per minIntervalMs. */
+    refetch: () => void;
+    /** Builds the Supabase realtime channel wired to the coalesced refresh trigger. */
+    buildChannel: (supabase: SupabaseClient, refresh: () => void) => RealtimeChannel;
+    /** Minimum time between refreshes. */
+    minIntervalMs?: number;
+    /**
+     * Safety-net interval for unattended displays in case the realtime socket
+     * dies. Set to 0 to disable.
+     */
+    fallbackIntervalMs?: number;
+}
+
+/**
+ * Wires a Supabase realtime subscription (plus an optional periodic safety
+ * net) to a targeted refetch. Event bursts are coalesced and refreshes are
+ * rate-limited, because each refresh hits the database. Refreshes scheduled
+ * while the tab is hidden are not dropped: a pending update is replayed when
+ * the tab becomes visible again.
+ */
+export function useCoalescedRealtimeRefresh({
+    refetch,
+    buildChannel,
+    minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
+    fallbackIntervalMs = DEFAULT_FALLBACK_INTERVAL_MS,
+}: Options) {
+    const refetchRef = useRef(refetch);
+    refetchRef.current = refetch;
+    const buildChannelRef = useRef(buildChannel);
+    buildChannelRef.current = buildChannel;
+    const lastRefreshAtRef = useRef(0);
+    const pendingRef = useRef(false);
+
+    useEffect(() => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const runRefetch = () => {
+            lastRefreshAtRef.current = Date.now();
+            pendingRef.current = false;
+            refetchRef.current();
+        };
+        const refresh = () => {
+            if (timer) clearTimeout(timer);
+            const wait = Math.max(COALESCE_MS, minIntervalMs - (Date.now() - lastRefreshAtRef.current));
+            timer = setTimeout(() => {
+                timer = undefined;
+                if (document.visibilityState !== "visible") {
+                    pendingRef.current = true;
+                    return;
+                }
+                runRefetch();
+            }, wait);
+        };
+
+        const onVisibilityChange = () => {
+            if (document.visibilityState !== "visible" || !pendingRef.current) return;
+            if (Date.now() - lastRefreshAtRef.current < minIntervalMs) {
+                refresh();
+                return;
+            }
+            runRefetch();
+        };
+        document.addEventListener("visibilitychange", onVisibilityChange);
+
+        let fallbackTimer: ReturnType<typeof setInterval> | undefined;
+        if (fallbackIntervalMs > 0) {
+            fallbackTimer = setInterval(() => {
+                if (document.visibilityState !== "visible") return;
+                if (Date.now() - lastRefreshAtRef.current < minIntervalMs) return;
+                runRefetch();
+            }, fallbackIntervalMs);
+        }
+
+        const supabase = createClient();
+        const channel = buildChannelRef.current(supabase, refresh);
+
+        return () => {
+            if (timer) clearTimeout(timer);
+            if (fallbackTimer) clearInterval(fallbackTimer);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            void supabase.removeChannel(channel);
+        };
+        // The channel and refetch are read through refs, so re-subscribing is
+        // not tied to their (unstable inline) identities.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [minIntervalMs, fallbackIntervalMs]);
+}
