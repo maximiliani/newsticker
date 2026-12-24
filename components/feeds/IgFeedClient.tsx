@@ -1,11 +1,11 @@
 "use client";
 
 import { IGPost } from "@/features/instagram/components/instagram-post";
-import { loadInstagramPage } from "@/features/instagram/services/feed-actions";
+import { loadInstagramAccounts, loadInstagramPage } from "@/features/instagram/services/feed-actions";
 import type { InstagramFeedPage } from "@/features/instagram/services/feed-types";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { createClient } from "@/lib/supabase/client";
+import { useCoalescedRealtimeRefresh } from "@/lib/hooks/use-coalesced-refresh";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import RefreshInstagramFeedsButton from "@/features/instagram/components/refresh-instagram-feeds-button";
@@ -15,9 +15,10 @@ interface IgFeedClientProps {
     availableUsers: string[];
 }
 
-export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps) {
+export function IgFeedClient({ initialPage, availableUsers: initialAvailableUsers }: IgFeedClientProps) {
     const t = useTranslations("Instagram");
     const [page, setPage] = useState(initialPage);
+    const [availableUsers, setAvailableUsers] = useState(initialAvailableUsers);
     const [selected, setSelected] = useState<string[]>([]);
     const [error, setError] = useState(false);
     const [loading, setLoading] = useState(false);
@@ -27,14 +28,54 @@ export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps)
     const requestId = useRef(0);
     const loadingRef = useRef(false);
     const selectionKey = selected.join("\0");
+    const previousSelectionKeyRef = useRef(selectionKey);
+
+    /**
+     * Targeted refetch of the first page, respecting the current selection.
+     * Background refreshes (realtime, safety net, visibility replay) pass
+     * `silent` so a transient failure does not flip the shared error state,
+     * which would disable infinite scrolling while the displayed page is
+     * still usable. Only user-initiated refreshes surface errors.
+     */
+    const reloadInitial = useCallback((options?: { silent?: boolean }) => {
+        const silent = options?.silent ?? false;
+        const id = ++requestId.current;
+        loadingRef.current = true;
+        setLoading(true);
+        setError(false);
+        loadInstagramPage(null, selected)
+            .then((result) => { if (id === requestId.current) setPage(result); })
+            .catch((err) => {
+                console.error("Failed to refresh Instagram feed:", err);
+                if (!silent && id === requestId.current) setError(true);
+            })
+            .finally(() => {
+                if (id === requestId.current) {
+                    loadingRef.current = false;
+                    setLoading(false);
+                }
+            });
+    }, [selected]);
 
     useEffect(() => {
-        if (selectionKey) return;
+        if (selectionKey) {
+            previousSelectionKeyRef.current = selectionKey;
+            return;
+        }
+        const clearedSelection = !!previousSelectionKeyRef.current;
+        previousSelectionKeyRef.current = "";
         requestId.current++;
         loadingRef.current = false;
         setLoading(false);
         setError(false);
+        if (clearedSelection) {
+            // Returning to "All" after a selection: refetch a current unfiltered
+            // page instead of restoring the stale mount-time server snapshot.
+            reloadInitial();
+            return;
+        }
         setPage(initialPage);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [initialPage, selectionKey]);
 
     useEffect(() => {
@@ -91,65 +132,22 @@ export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps)
         return () => observer.disconnect();
     }, [loadMore, page.hasMore, error]);
 
-    // Targeted refetch of the first page, respecting the current selection.
-    const reloadInitial = useCallback(() => {
-        const id = ++requestId.current;
-        loadingRef.current = true;
-        setLoading(true);
-        setError(false);
-        loadInstagramPage(null, selected)
-            .then((result) => { if (id === requestId.current) setPage(result); })
-            .catch((err) => {
-                console.error("Failed to refresh Instagram feed:", err);
-                if (id === requestId.current) setError(true);
-            })
-            .finally(() => {
-                if (id === requestId.current) {
-                    loadingRef.current = false;
-                    setLoading(false);
-                }
-            });
-    }, [selected]);
+    // Background refetch: posts plus the account filter options, so newly
+    // connected or removed accounts appear/disappear without a page reload.
+    const refetchInBackground = useCallback(() => {
+        reloadInitial({ silent: true });
+        loadInstagramAccounts()
+            .then((users) => setAvailableUsers(users))
+            .catch((err) => console.error("Failed to refresh Instagram accounts:", err));
+    }, [reloadInitial]);
 
-    useEffect(() => {
-        const supabase = createClient();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const MIN_REFRESH_INTERVAL_MS = 60_000;
-        let lastRefreshAt = 0;
-        const refresh = () => {
-            if (timer) clearTimeout(timer);
-            // Coalesce event bursts and cap the refresh rate: refetching is
-            // cheap, but each pass still hits the database.
-            const wait = Math.max(2000, MIN_REFRESH_INTERVAL_MS - (Date.now() - lastRefreshAt));
-            timer = setTimeout(() => {
-                if (document.visibilityState !== "visible") return;
-                lastRefreshAt = Date.now();
-                // Targeted refetch instead of a full-page server re-render
-                // (router.refresh()).
-                reloadInitial();
-            }, wait);
-        };
-        const channel = supabase.channel("instagram_posts_changes")
+    useCoalescedRealtimeRefresh({
+        refetch: refetchInBackground,
+        buildChannel: (supabase, refresh) => supabase.channel("instagram_posts_changes")
             .on("postgres_changes", { event: "*", schema: "public", table: "instagram_posts" }, refresh)
             .on("postgres_changes", { event: "*", schema: "public", table: "instagram_post_media" }, refresh)
-            .on("postgres_changes", { event: "*", schema: "public", table: "instagram_accounts" }, refresh)
-            .subscribe();
-        return () => {
-            if (timer) clearTimeout(timer);
-            void supabase.removeChannel(channel);
-        };
-    }, [reloadInitial]);
-
-    // Safety net for unattended displays: if the realtime socket dies, this
-    // still pulls fresh data every 30 minutes via a cheap targeted refetch
-    // (no full-page server re-render).
-    useEffect(() => {
-        const interval = setInterval(() => {
-            if (document.visibilityState !== "visible") return;
-            reloadInitial();
-        }, 30 * 60 * 1000);
-        return () => clearInterval(interval);
-    }, [reloadInitial]);
+            .on("postgres_changes", { event: "*", schema: "public", table: "instagram_accounts" }, refresh),
+    });
 
     return (
         <div className="flex flex-col h-full w-full min-w-0 overflow-hidden">
