@@ -82,7 +82,8 @@ export function useCoalescedRealtimeRefresh({
         }
 
         const supabase = createClient();
-        const channel = buildChannelRef.current(supabase, refresh);
+        // The helper owns subscribing so callers cannot forget it.
+        const channel = buildChannelRef.current(supabase, refresh).subscribe();
 
         return () => {
             if (timer) clearTimeout(timer);
