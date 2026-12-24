@@ -2,12 +2,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/hooks/use-auth";
 import { CreateArticleButton } from "@/features/articles/components/create-article-button";
-import { createClient } from "@/lib/supabase/client";
 import { NewsPreview } from "@/components/news-preview";
-import { loadArticlePage } from "@/features/articles/services/feed-actions";
+import { useCoalescedRealtimeRefresh } from "@/lib/hooks/use-coalesced-refresh";
+import { loadArticlePage, loadInitialArticlePage } from "@/features/articles/services/feed-actions";
 import { ARTICLE_PAGE_SIZE, FeedArticle } from "@/features/articles/services/feed-types";
 import { eventDateKey, zonedLocalToIso } from "@/lib/utils/event-datetime";
 import { toast } from "sonner";
@@ -29,10 +28,27 @@ interface Props {
  * Client side of the article feed: header, auto-refresh, realtime updates,
  * and infinite scrolling on top of the server-rendered first page.
  */
-export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles, initialOffset, timezone, initialToday, from, to }: Readonly<Props>) {
+export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles: serverArticles, initialOffset: serverOffset, timezone: serverTimezone, initialToday: serverToday, from, to }: Readonly<Props>) {
     const { user } = useAuth();
-    const router = useRouter();
     const t = useTranslations("Articles");
+    // Effective first-page data: the server-rendered page, overridden by
+    // realtime refetches — but only while the refetched data belongs to the
+    // current date range, so changing the range in the calendar filter always
+    // shows the freshly rendered server data for the new range.
+    const [liveInitial, setLiveInitial] = useState<{ range: string; articles: FeedArticle[]; offset: number; today: string; timezone: string } | null>(null);
+    const range = `${from}|${to}`;
+    const live = liveInitial?.range === range ? liveInitial : null;
+    const initialArticles = live?.articles ?? serverArticles;
+    const initialOffset = live?.offset ?? serverOffset;
+    const initialToday = live?.today ?? serverToday;
+    const timezone = live?.timezone ?? serverTimezone;
+
+    // Drop the live snapshot when the calendar range changes, so the freshly
+    // rendered server data is used for the new range (and when returning to a
+    // previous range) until the next targeted refresh.
+    useEffect(() => {
+        setLiveInitial(null);
+    }, [range]);
     const [articles, setArticles] = useState(initialArticles);
     const [hasMore, setHasMore] = useState(initialArticles.length >= ARTICLE_PAGE_SIZE);
     const [offset, setOffset] = useState(initialOffset);
@@ -84,30 +100,22 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
         return () => clearInterval(timer);
     }, [timezone]);
 
-    useEffect(() => {
-        const interval = setInterval(() => {
-            if (document.visibilityState === "visible") router.refresh();
-        }, 5 * 60 * 1000);
-        return () => clearInterval(interval);
-    }, [router]);
+    // Targeted refetch of the first page instead of a full-page server
+    // re-render (router.refresh()). The response is stamped with the range it
+    // was requested for, so a response that arrives after the user changed
+    // the calendar range is ignored automatically.
+    const refetchInitial = useCallback(() => {
+        loadInitialArticlePage(from, to)
+            .then((fresh) => setLiveInitial({ range: `${from}|${to}`, articles: fresh.articles, offset: fresh.offset, today: fresh.today, timezone: fresh.timezone }))
+            .catch((err) => console.error("Failed to refresh article feed:", err));
+    }, [from, to]);
 
-    useEffect(() => {
-        const supabase = createClient();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const channel = supabase
+    useCoalescedRealtimeRefresh({
+        refetch: refetchInitial,
+        buildChannel: (supabase, refresh) => supabase
             .channel('articles_changes')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, () => {
-                if (timer) clearTimeout(timer);
-                timer = setTimeout(() => {
-                    if (document.visibilityState === "visible") router.refresh();
-                }, 2000);
-            })
-            .subscribe();
-        return () => {
-            if (timer) clearTimeout(timer);
-            supabase.removeChannel(channel);
-        };
-    }, [router]);
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, refresh),
+    });
 
     const loadMore = useCallback(async (direction: "earlier" | "later") => {
         if (loadingRef.current || (direction === "later" ? !hasMore : offset === 0)) return;

@@ -61,13 +61,14 @@ export function MediaDisplay({ type, src, alt, className }: MediaDisplayProps) {
   );
 }
 
-// Enhanced version for Instagram media with fallback support
+// Instagram media with server-resolved URLs and client-side fallback support
 interface InstagramMedia {
-  local_media_url?: string | null;
-  media_url: string;
-  local_thumbnail_url?: string | null;
-  thumbnail_url?: string | null;
-  download_status?: string;
+  /** Best available URL, resolved server-side (local CDN copy when downloaded, otherwise the Instagram URL). */
+  url: string;
+  /** Original Instagram URL, used as fallback when the primary URL fails to load. */
+  fallbackUrl?: string;
+  /** Poster frame for videos. */
+  posterUrl?: string;
 }
 
 interface InstagramMediaProps {
@@ -82,12 +83,9 @@ export function InstagramMediaDisplay({ media, type, alt, className }: Instagram
   const [currentUrlIndex, setCurrentUrlIndex] = useState(0);
 
   // Create priority list of URLs to try
-  const urlOptions = [
-    media.local_media_url && media.download_status === 'completed' ? media.local_media_url : null,
-    media.media_url
-  ].filter(Boolean) as string[];
+  const urlOptions = [media.url, media.fallbackUrl].filter(Boolean) as string[];
 
-  const currentUrl = urlOptions[currentUrlIndex] || media.media_url;
+  const currentUrl = urlOptions[currentUrlIndex] || media.url;
 
   const handleError = () => {
     // Try next URL option if available
@@ -117,7 +115,7 @@ export function InstagramMediaDisplay({ media, type, alt, className }: Instagram
           className="h-full w-full object-cover"
           // preload="metadata"
           preload="none"
-          poster={media.local_thumbnail_url || media.thumbnail_url || undefined}
+          poster={media.posterUrl}
         >
           Your browser does not support the video tag.
         </video>
