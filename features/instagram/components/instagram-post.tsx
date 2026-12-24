@@ -11,13 +11,12 @@ export interface IGPostData {
     location?: string;
     media: {
         type: "image" | "video";
+        /** Best available URL, resolved server-side (local CDN copy when downloaded, otherwise the Instagram URL). */
         url: string;
-        // Add the properties that InstagramMediaDisplay expects
-        media_url: string;
-        thumbnail_url?: string | null;
-        local_media_url?: string | null;
-        local_thumbnail_url?: string | null;
-        download_status?: string;
+        /** Original Instagram URL, kept as fallback when the local copy is used. */
+        fallbackUrl?: string;
+        /** Poster frame for videos. */
+        posterUrl?: string;
     }[];
     caption?: string;
     postedAt: Date;

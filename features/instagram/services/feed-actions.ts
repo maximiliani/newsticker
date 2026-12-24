@@ -63,15 +63,17 @@ export async function loadInstagramPage(cursor: InstagramFeedCursor | null = nul
         userAvatar: row.instagram_accounts.profile_image_url ?? "",
         caption: row.caption ?? undefined,
         postedAt: row.posted_at ? new Date(row.posted_at) : new Date(row.timestamp * 1000),
-        media: [...row.instagram_post_media].sort((a, b) => a.index - b.index).map((media) => ({
-            type: media.media_type,
-            url: media.local_media_url && media.download_status === "completed" ? media.local_media_url : media.media_url,
-            media_url: media.media_url,
-            thumbnail_url: media.thumbnail_url,
-            local_media_url: media.local_media_url,
-            local_thumbnail_url: media.local_thumbnail_url,
-            download_status: media.download_status ?? undefined,
-        })),
+        media: [...row.instagram_post_media].sort((a, b) => a.index - b.index).map((media) => {
+            const downloaded = media.download_status === "completed" && !!media.local_media_url;
+            const url = downloaded ? media.local_media_url! : media.media_url;
+            return {
+                type: media.media_type,
+                url,
+                // Keep the Instagram URL as a fallback when serving the local CDN copy.
+                fallbackUrl: downloaded && media.media_url !== url ? media.media_url : undefined,
+                posterUrl: media.local_thumbnail_url ?? media.thumbnail_url ?? undefined,
+            };
+        }),
     }));
     const last = rows[Math.min(rows.length, INSTAGRAM_PAGE_SIZE) - 1];
     return {
