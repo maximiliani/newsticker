@@ -8,7 +8,6 @@ import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
-import { useRouter } from "next/navigation";
 import RefreshInstagramFeedsButton from "@/features/instagram/components/refresh-instagram-feeds-button";
 
 interface IgFeedClientProps {
@@ -18,7 +17,6 @@ interface IgFeedClientProps {
 
 export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps) {
     const t = useTranslations("Instagram");
-    const router = useRouter();
     const [page, setPage] = useState(initialPage);
     const [selected, setSelected] = useState<string[]>([]);
     const [error, setError] = useState(false);
@@ -93,14 +91,43 @@ export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps)
         return () => observer.disconnect();
     }, [loadMore, page.hasMore, error]);
 
+    // Targeted refetch of the first page, respecting the current selection.
+    const reloadInitial = useCallback(() => {
+        const id = ++requestId.current;
+        loadingRef.current = true;
+        setLoading(true);
+        setError(false);
+        loadInstagramPage(null, selected)
+            .then((result) => { if (id === requestId.current) setPage(result); })
+            .catch((err) => {
+                console.error("Failed to refresh Instagram feed:", err);
+                if (id === requestId.current) setError(true);
+            })
+            .finally(() => {
+                if (id === requestId.current) {
+                    loadingRef.current = false;
+                    setLoading(false);
+                }
+            });
+    }, [selected]);
+
     useEffect(() => {
         const supabase = createClient();
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const MIN_REFRESH_INTERVAL_MS = 60_000;
+        let lastRefreshAt = 0;
         const refresh = () => {
             if (timer) clearTimeout(timer);
+            // Coalesce event bursts and cap the refresh rate: refetching is
+            // cheap, but each pass still hits the database.
+            const wait = Math.max(2000, MIN_REFRESH_INTERVAL_MS - (Date.now() - lastRefreshAt));
             timer = setTimeout(() => {
-                if (document.visibilityState === "visible") router.refresh();
-            }, 2000);
+                if (document.visibilityState !== "visible") return;
+                lastRefreshAt = Date.now();
+                // Targeted refetch instead of a full-page server re-render
+                // (router.refresh()).
+                reloadInitial();
+            }, wait);
         };
         const channel = supabase.channel("instagram_posts_changes")
             .on("postgres_changes", { event: "*", schema: "public", table: "instagram_posts" }, refresh)
@@ -111,7 +138,18 @@ export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps)
             if (timer) clearTimeout(timer);
             void supabase.removeChannel(channel);
         };
-    }, [router]);
+    }, [reloadInitial]);
+
+    // Safety net for unattended displays: if the realtime socket dies, this
+    // still pulls fresh data every 30 minutes via a cheap targeted refetch
+    // (no full-page server re-render).
+    useEffect(() => {
+        const interval = setInterval(() => {
+            if (document.visibilityState !== "visible") return;
+            reloadInitial();
+        }, 30 * 60 * 1000);
+        return () => clearInterval(interval);
+    }, [reloadInitial]);
 
     return (
         <div className="flex flex-col h-full w-full min-w-0 overflow-hidden">
@@ -146,7 +184,7 @@ export function IgFeedClient({ initialPage, availableUsers }: IgFeedClientProps)
                 {page.hasMore && <div ref={sentinel} className="h-8" />}
                 {error && <div className="p-2" role="alert">
                     <p>{t("loadError")}</p>
-                    <Button variant="outline" onClick={() => { setError(false); if (selected.length) setRetry((value) => value + 1); else router.refresh(); }}>
+                    <Button variant="outline" onClick={() => { setError(false); if (selected.length) setRetry((value) => value + 1); else reloadInitial(); }}>
                         {t("retry")}
                     </Button>
                 </div>}
