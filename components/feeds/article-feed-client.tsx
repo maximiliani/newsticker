@@ -2,12 +2,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/hooks/use-auth";
 import { CreateArticleButton } from "@/features/articles/components/create-article-button";
 import { createClient } from "@/lib/supabase/client";
 import { NewsPreview } from "@/components/news-preview";
-import { loadArticlePage } from "@/features/articles/services/feed-actions";
+import { loadArticlePage, loadInitialArticlePage } from "@/features/articles/services/feed-actions";
 import { ARTICLE_PAGE_SIZE, FeedArticle } from "@/features/articles/services/feed-types";
 import { eventDateKey, zonedLocalToIso } from "@/lib/utils/event-datetime";
 import { toast } from "sonner";
@@ -29,10 +28,15 @@ interface Props {
  * Client side of the article feed: header, auto-refresh, realtime updates,
  * and infinite scrolling on top of the server-rendered first page.
  */
-export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles, initialOffset, timezone, initialToday, from, to }: Readonly<Props>) {
+export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles: serverArticles, initialOffset: serverOffset, timezone, initialToday: serverToday, from, to }: Readonly<Props>) {
     const { user } = useAuth();
-    const router = useRouter();
     const t = useTranslations("Articles");
+    // Effective first-page data: the server-rendered page, overridden by
+    // realtime refetches (which replace the full-page server re-render).
+    const [liveInitial, setLiveInitial] = useState<{ articles: FeedArticle[]; offset: number; today: string } | null>(null);
+    const initialArticles = liveInitial?.articles ?? serverArticles;
+    const initialOffset = liveInitial?.offset ?? serverOffset;
+    const initialToday = liveInitial?.today ?? serverToday;
     const [articles, setArticles] = useState(initialArticles);
     const [hasMore, setHasMore] = useState(initialArticles.length >= ARTICLE_PAGE_SIZE);
     const [offset, setOffset] = useState(initialOffset);
@@ -84,30 +88,50 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
         return () => clearInterval(timer);
     }, [timezone]);
 
-    useEffect(() => {
-        const interval = setInterval(() => {
-            if (document.visibilityState === "visible") router.refresh();
-        }, 5 * 60 * 1000);
-        return () => clearInterval(interval);
-    }, [router]);
+    // Note: no interval polling here — the realtime subscription below covers
+    // article changes, so a periodic full-page refresh is unnecessary CPU load.
 
     useEffect(() => {
         const supabase = createClient();
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const MIN_REFRESH_INTERVAL_MS = 60_000;
+        let lastRefreshAt = 0;
         const channel = supabase
             .channel('articles_changes')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, () => {
                 if (timer) clearTimeout(timer);
+                // Coalesce event bursts and cap the refresh rate: refetching is
+                // cheap, but each pass still hits the database.
+                const wait = Math.max(2000, MIN_REFRESH_INTERVAL_MS - (Date.now() - lastRefreshAt));
                 timer = setTimeout(() => {
-                    if (document.visibilityState === "visible") router.refresh();
-                }, 2000);
+                    if (document.visibilityState !== "visible") return;
+                    lastRefreshAt = Date.now();
+                    // Targeted refetch of the first page instead of a full-page
+                    // server re-render (router.refresh()).
+                    loadInitialArticlePage(from, to)
+                        .then((fresh) => setLiveInitial(fresh))
+                        .catch((err) => console.error("Failed to refresh article feed:", err));
+                }, wait);
             })
             .subscribe();
         return () => {
             if (timer) clearTimeout(timer);
             supabase.removeChannel(channel);
         };
-    }, [router]);
+    }, [from, to]);
+
+    // Safety net for unattended displays: if the realtime socket dies, this
+    // still pulls fresh data every 30 minutes via a cheap targeted refetch
+    // (no full-page server re-render).
+    useEffect(() => {
+        const interval = setInterval(() => {
+            if (document.visibilityState !== "visible") return;
+            loadInitialArticlePage(from, to)
+                .then((fresh) => setLiveInitial(fresh))
+                .catch((err) => console.error("Failed to refresh article feed:", err));
+        }, 30 * 60 * 1000);
+        return () => clearInterval(interval);
+    }, [from, to]);
 
     const loadMore = useCallback(async (direction: "earlier" | "later") => {
         if (loadingRef.current || (direction === "later" ? !hasMore : offset === 0)) return;
