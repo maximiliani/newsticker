@@ -42,6 +42,13 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const initialOffset = live?.offset ?? serverOffset;
     const initialToday = live?.today ?? serverToday;
     const timezone = live?.timezone ?? serverTimezone;
+
+    // Drop the live snapshot when the calendar range changes, so the freshly
+    // rendered server data is used for the new range (and when returning to a
+    // previous range) until the next targeted refresh.
+    useEffect(() => {
+        setLiveInitial(null);
+    }, [range]);
     const [articles, setArticles] = useState(initialArticles);
     const [hasMore, setHasMore] = useState(initialArticles.length >= ARTICLE_PAGE_SIZE);
     const [offset, setOffset] = useState(initialOffset);
