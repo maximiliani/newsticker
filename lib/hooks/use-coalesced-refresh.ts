@@ -75,7 +75,12 @@ export function useCoalescedRealtimeRefresh({
         let fallbackTimer: ReturnType<typeof setInterval> | undefined;
         if (fallbackIntervalMs > 0) {
             fallbackTimer = setInterval(() => {
-                if (document.visibilityState !== "visible") return;
+                if (document.visibilityState !== "visible") {
+                    // Mark pending so returning to the tab replays the missed
+                    // update (e.g. when the realtime socket is down).
+                    pendingRef.current = true;
+                    return;
+                }
                 if (Date.now() - lastRefreshAtRef.current < minIntervalMs) return;
                 runRefetch();
             }, fallbackIntervalMs);
