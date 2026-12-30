@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/hooks/use-auth";
 import { CreateArticleButton } from "@/features/articles/components/create-article-button";
@@ -35,9 +35,17 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     // realtime refetches — but only while the refetched data belongs to the
     // current date range, so changing the range in the calendar filter always
     // shows the freshly rendered server data for the new range.
-    const [liveInitial, setLiveInitial] = useState<{ range: string; articles: FeedArticle[]; offset: number; today: string; timezone: string } | null>(null);
+    const [liveInitial, setLiveInitial] = useState<{ range: string; serverSignature: string; articles: FeedArticle[]; offset: number; today: string; timezone: string } | null>(null);
     const range = `${from}|${to}`;
-    const live = liveInitial?.range === range ? liveInitial : null;
+    // Content signature of the server-rendered page. Refetched data is only
+    // used while both the range and this signature still match, so a
+    // same-range server re-render with changed data invalidates the live
+    // copy automatically.
+    const serverSignature = useMemo(
+        () => serverArticles.map((a) => `${a.id}:${a.modifiedAt?.getTime()}:${a.sortAt.getTime()}`).join("|") + `|${serverOffset}`,
+        [serverArticles, serverOffset],
+    );
+    const live = liveInitial && liveInitial.range === range && liveInitial.serverSignature === serverSignature ? liveInitial : null;
     const initialArticles = live?.articles ?? serverArticles;
     const initialOffset = live?.offset ?? serverOffset;
     const initialToday = live?.today ?? serverToday;
@@ -101,20 +109,24 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     }, [timezone]);
 
     // Targeted refetch of the first page instead of a full-page server
-    // re-render (router.refresh()). The response is stamped with the range it
-    // was requested for, so a response that arrives after the user changed
-    // the calendar range is ignored automatically.
+    // re-render (router.refresh()). The response is stamped with the range
+    // and server snapshot it was requested for, so a response that arrives
+    // after either changed is ignored automatically.
     const refetchInitial = useCallback(() => {
         loadInitialArticlePage(from, to)
-            .then((fresh) => setLiveInitial({ range: `${from}|${to}`, articles: fresh.articles, offset: fresh.offset, today: fresh.today, timezone: fresh.timezone }))
+            .then((fresh) => setLiveInitial({ range: `${from}|${to}`, serverSignature, articles: fresh.articles, offset: fresh.offset, today: fresh.today, timezone: fresh.timezone }))
             .catch((err) => console.error("Failed to refresh article feed:", err));
-    }, [from, to]);
+    }, [from, to, serverSignature]);
 
     useCoalescedRealtimeRefresh({
         refetch: refetchInitial,
         buildChannel: (supabase, refresh) => supabase
             .channel('articles_changes')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, refresh),
+        // Article visibility flips by clock time (visibility_from/to) without
+        // a database write, so no realtime event fires — keep the shorter
+        // 5-minute fallback this feed had before.
+        fallbackIntervalMs: 5 * 60_000,
     });
 
     const loadMore = useCallback(async (direction: "earlier" | "later") => {
