@@ -16,6 +16,8 @@ export interface UpcomingEvent {
 export interface UpcomingEventsPage {
     events: UpcomingEvent[];
     defaultTimezone: string;
+    /** Server timestamp of when this snapshot read started; used to reject stale snapshots. */
+    loadedAt: number;
     /** Set on fallback payloads after a failed load, so clients can distinguish them from a valid empty result. */
     failed?: boolean;
 }
@@ -34,6 +36,7 @@ interface CalendarEventRow {
  * "Upcoming Events" panel.
  */
 export async function loadUpcomingEvents(from?: string): Promise<UpcomingEventsPage> {
+    const loadedAt = Date.now();
     const supabase = await createClient();
     const { data: tzSetting } = await supabase
         .from('app_settings')
@@ -78,6 +81,7 @@ export async function loadUpcomingEvents(from?: string): Promise<UpcomingEventsP
     const rows = (events ?? []) as unknown as CalendarEventRow[];
     return {
         defaultTimezone,
+        loadedAt,
         events: rows.map((event) => ({
             id: String(event.id),
             eventStart: event.event_start,
