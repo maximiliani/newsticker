@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useCoalescedRealtimeRefresh } from "@/lib/hooks/use-coalesced-refresh";
 import { loadUpcomingEvents, type UpcomingEventsPage } from "@/features/calendar/services/feed-actions";
@@ -24,6 +24,15 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
     const t = useTranslations("Calendar");
     const locale = useLocale();
     const [data, setData] = useState(initial);
+
+    // Adopt newer server snapshots (e.g. after a failed initial query
+    // recovers, or a language switch re-renders the panel) — the server
+    // render is always at least as fresh as local state. A failed snapshot
+    // must not overwrite good data, though.
+    useEffect(() => {
+        if (initial.failed) return;
+        setData(initial);
+    }, [initial]);
 
     const refetch = useCallback(() => {
         loadUpcomingEvents(from)

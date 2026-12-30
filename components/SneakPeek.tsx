@@ -11,7 +11,7 @@ export async function SneakPeek({ searchParams }: { searchParams: Promise<{ from
         initial = await loadUpcomingEvents(from);
     } catch (error) {
         console.error("Failed to load upcoming events:", error);
-        initial = { events: [], defaultTimezone: DEFAULT_TIMEZONE };
+        initial = { events: [], defaultTimezone: DEFAULT_TIMEZONE, failed: true };
     }
     // Keying by the range remounts the client when the calendar filter
     // changes, so it consumes the freshly rendered events instead of

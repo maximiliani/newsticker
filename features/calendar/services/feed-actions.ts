@@ -16,6 +16,8 @@ export interface UpcomingEvent {
 export interface UpcomingEventsPage {
     events: UpcomingEvent[];
     defaultTimezone: string;
+    /** Set on fallback payloads after a failed load, so clients can distinguish them from a valid empty result. */
+    failed?: boolean;
 }
 
 /**
