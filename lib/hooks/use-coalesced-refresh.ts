@@ -45,6 +45,13 @@ export function useCoalescedRealtimeRefresh({
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const runRefetch = () => {
+            // A direct refresh (fallback tick, visibility replay) must cancel
+            // any armed coalescing timeout, or that timeout would fire right
+            // after and violate the minimum refresh interval.
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
             lastRefreshAtRef.current = Date.now();
             pendingRef.current = false;
             refetchRef.current();
@@ -81,7 +88,13 @@ export function useCoalescedRealtimeRefresh({
                     pendingRef.current = true;
                     return;
                 }
-                if (Date.now() - lastRefreshAtRef.current < minIntervalMs) return;
+                if (Date.now() - lastRefreshAtRef.current < minIntervalMs) {
+                    // Defer the blocked tick instead of dropping it, so a
+                    // clock-driven change (e.g. an article becoming visible)
+                    // is picked up once the minimum interval expires.
+                    if (!timer) refresh();
+                    return;
+                }
                 runRefetch();
             }, fallbackIntervalMs);
         }
