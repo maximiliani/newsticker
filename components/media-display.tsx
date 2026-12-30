@@ -79,13 +79,37 @@ interface InstagramMediaProps {
 }
 
 export function InstagramMediaDisplay({ media, type, alt, className }: InstagramMediaProps) {
-  const [hasError, setHasError] = useState(false);
-  const [currentUrlIndex, setCurrentUrlIndex] = useState(0);
-
   // Create priority list of URLs to try
   const urlOptions = [media.url, media.fallbackUrl].filter(Boolean) as string[];
 
-  const currentUrl = urlOptions[currentUrlIndex] || media.url;
+  // Remount the player when the resolved URL list changes (for example after
+  // a realtime refresh replaces the media payload) so a post that had fallen
+  // back to its secondary URL starts again from the new primary URL.
+  return (
+    <InstagramMediaPlayer
+      key={urlOptions.join("\n")}
+      urlOptions={urlOptions}
+      posterUrl={media.posterUrl}
+      type={type}
+      alt={alt}
+      className={className}
+    />
+  );
+}
+
+interface InstagramMediaPlayerProps {
+  urlOptions: string[];
+  posterUrl?: string;
+  type: "image" | "video";
+  alt?: string;
+  className?: string;
+}
+
+function InstagramMediaPlayer({ urlOptions, posterUrl, type, alt, className }: InstagramMediaPlayerProps) {
+  const [hasError, setHasError] = useState(false);
+  const [currentUrlIndex, setCurrentUrlIndex] = useState(0);
+
+  const currentUrl = urlOptions[currentUrlIndex] || urlOptions[0];
 
   const handleError = () => {
     // Try next URL option if available
@@ -115,7 +139,7 @@ export function InstagramMediaDisplay({ media, type, alt, className }: Instagram
           className="h-full w-full object-cover"
           // preload="metadata"
           preload="none"
-          poster={media.posterUrl}
+          poster={posterUrl}
         >
           Your browser does not support the video tag.
         </video>
