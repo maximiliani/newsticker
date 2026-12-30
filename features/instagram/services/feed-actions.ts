@@ -64,13 +64,12 @@ export async function loadInstagramPage(cursor: InstagramFeedCursor | null = nul
         caption: row.caption ?? undefined,
         postedAt: row.posted_at ? new Date(row.posted_at) : new Date(row.timestamp * 1000),
         media: [...row.instagram_post_media].sort((a, b) => a.index - b.index).map((media) => {
-            const { primaryUrl, fallbackUrl } = getMediaLoadingStrategy(media);
+            const urls = getMediaLoadingStrategy(media);
             return {
                 type: media.media_type,
-                url: primaryUrl,
-                // Keep the Instagram URL as a fallback when serving the local CDN copy.
-                fallbackUrl,
-                posterUrl: getPreferredThumbnailUrl(media) ?? undefined,
+                url: urls[0],
+                fallbackUrl: urls[1],
+                posterUrl: media.media_type === "video" ? getPreferredThumbnailUrl(media) ?? undefined : undefined,
             };
         }),
     }));

@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { AspectRatio } from '@/components/ui/aspect-ratio';
 import { cn } from '@/lib/utils';
+import type { ResolvedMedia } from '@/lib/MediaUtils';
 
 interface MediaDisplayProps {
   type: "image" | "video";
@@ -61,18 +62,8 @@ export function MediaDisplay({ type, src, alt, className }: MediaDisplayProps) {
   );
 }
 
-// Instagram media with server-resolved URLs and client-side fallback support
-interface InstagramMedia {
-  /** Best available URL, resolved server-side (local CDN copy when downloaded, otherwise the Instagram URL). */
-  url: string;
-  /** Original Instagram URL, used as fallback when the primary URL fails to load. */
-  fallbackUrl?: string;
-  /** Poster frame for videos. */
-  posterUrl?: string;
-}
-
 interface InstagramMediaProps {
-  media: InstagramMedia;
+  media: ResolvedMedia;
   type: "image" | "video";
   alt?: string;
   className?: string;

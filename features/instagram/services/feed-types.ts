@@ -1,13 +1,9 @@
+import type { ResolvedMedia } from "@/lib/MediaUtils";
+
 export const INSTAGRAM_PAGE_SIZE = 12;
 
-export interface IGPostMedia {
+export interface IGPostMedia extends ResolvedMedia {
     type: "image" | "video";
-    /** Best available URL, resolved server-side (local CDN copy when downloaded, otherwise the Instagram URL). */
-    url: string;
-    /** Original Instagram URL, kept as fallback when the local copy is used. */
-    fallbackUrl?: string;
-    /** Poster frame for videos. */
-    posterUrl?: string;
 }
 
 export interface IGPostData {

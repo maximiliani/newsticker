@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
+import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useCoalescedRealtimeRefresh, type RefreshContext } from "@/lib/hooks/use-coalesced-refresh";
 import { useLiveServerSnapshot } from "@/lib/hooks/use-live-server-snapshot";
@@ -60,9 +61,9 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
                         const className = "text-sm border-l-4 pl-3 py-1 block hover:bg-accent/50 rounded-r-md transition-colors";
                         const style = { borderLeftColor: event.color };
                         return event.articleId ? (
-                            <a key={event.id} href={`/news/${event.articleId}`} className={className} style={style}>
+                            <Link key={event.id} href={`/news/${event.articleId}`} prefetch={false} className={className} style={style}>
                                 {content}
-                            </a>
+                            </Link>
                         ) : (
                             <div key={event.id} className={className} style={style}>
                                 {content}
