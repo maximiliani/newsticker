@@ -45,6 +45,12 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
      */
     const reloadInitial = useCallback((options?: { silent?: boolean }) => {
         const silent = options?.silent ?? false;
+        // A user-initiated load (filter change, retry) may be in flight.
+        // A silent refresh must not supersede it — bumping the request id
+        // would discard the pending response and leave the previous
+        // selection's posts displayed. The next realtime event or fallback
+        // tick retries instead.
+        if (silent && loadingRef.current) return;
         const id = ++requestId.current;
         loadingRef.current = true;
         setLoading(true);
@@ -138,7 +144,10 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         }, { root: scrollRoot.current, rootMargin: "300px" });
         observer.observe(el);
         return () => observer.disconnect();
-    }, [loadMore, page.hasMore, error]);
+        // `loading` is included so the observer is recreated (and reports its
+        // current intersection state) after a load finishes — otherwise a
+        // failed load with the sentinel still visible would stall pagination.
+    }, [loadMore, page.hasMore, error, loading]);
 
     // Background refetch: posts plus the account filter options, so newly
     // connected or removed accounts appear/disappear without a page reload.
