@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useCoalescedRealtimeRefresh, type RefreshContext } from "@/lib/hooks/use-coalesced-refresh";
+import { useLiveServerSnapshot } from "@/lib/hooks/use-live-server-snapshot";
 import { loadUpcomingEvents, type UpcomingEventsPage } from "@/features/calendar/services/feed-actions";
 import { isValidTimezone } from "@/i18n/config";
 
@@ -23,36 +24,22 @@ function formatEventStart(start: string, timezone: string | null, isAllDay: bool
 export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage; from?: string }) {
     const t = useTranslations("Calendar");
     const locale = useLocale();
-    const [data, setData] = useState(initial);
-    const latestLoadedAtRef = useRef(initial.failed ? 0 : initial.loadedAt);
+    const { snapshot: data, commit } = useLiveServerSnapshot(initial);
 
     const refetch = useCallback(async ({ isCurrent }: RefreshContext) => {
         try {
             const fresh = await loadUpcomingEvents(from);
-            if (!isCurrent() || fresh.loadedAt <= latestLoadedAtRef.current) return;
-            latestLoadedAtRef.current = fresh.loadedAt;
-            setData(fresh);
+            commit(fresh, { isCurrent });
         } catch (err) {
             console.error("Failed to refresh upcoming events:", err);
         }
-    }, [from]);
+    }, [from, commit]);
 
     useCoalescedRealtimeRefresh({
         refetch,
         channelName: "calendar_events_changes",
         tables: ["calendar_events"],
     });
-
-    // Adopt only server snapshots that are newer than the latest applied
-    // snapshot, so a stale render cannot overwrite a newer client refresh.
-    // Do not invalidate a pending refresh: it may have started after this
-    // snapshot and is ordered by its own loadedAt when it resolves. A failed
-    // snapshot must not overwrite good data.
-    useEffect(() => {
-        if (initial.failed || initial.loadedAt <= latestLoadedAtRef.current) return;
-        latestLoadedAtRef.current = initial.loadedAt;
-        setData(initial);
-    }, [initial]);
 
     return (
         <div className="p-2 h-full overflow-hidden flex flex-col">

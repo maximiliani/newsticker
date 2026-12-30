@@ -72,8 +72,18 @@ export async function loadArticlePage(offset: number, from?: string, to?: string
         }));
 }
 
+export interface InitialArticlePage {
+    articles: FeedArticle[];
+    offset: number;
+    timezone: string;
+    today: string;
+    /** Server timestamp (ms) of when this snapshot read started. */
+    loadedAt: number;
+}
+
 /** Start close to today, leaving a couple of earlier articles available for context. */
-export async function loadInitialArticlePage(from?: string, to?: string): Promise<{ articles: FeedArticle[]; offset: number; timezone: string; today: string }> {
+export async function loadInitialArticlePage(from?: string, to?: string): Promise<InitialArticlePage> {
+    const loadedAt = Date.now();
     const supabase = await createClient();
     const now = new Date();
     const { data: setting, error: timezoneError } = await supabase
@@ -112,5 +122,5 @@ export async function loadInitialArticlePage(from?: string, to?: string): Promis
         offset = Math.max(0, offset - ARTICLE_PAGE_SIZE);
         articles = await loadArticlePage(offset, from, to);
     }
-    return { articles, offset, timezone, today };
+    return { articles, offset, timezone, today, loadedAt };
 }

@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/hooks/use-auth";
 import { CreateArticleButton } from "@/features/articles/components/create-article-button";
 import { NewsPreview } from "@/components/news-preview";
 import { useCoalescedRealtimeRefresh, type RefreshContext } from "@/lib/hooks/use-coalesced-refresh";
+import { useLiveServerSnapshot, type SnapshotMeta } from "@/lib/hooks/use-live-server-snapshot";
 import { loadArticlePage, loadInitialArticlePage } from "@/features/articles/services/feed-actions";
 import { ARTICLE_PAGE_SIZE, FeedArticle } from "@/features/articles/services/feed-types";
 import { eventDateKey, zonedLocalToIso } from "@/lib/utils/event-datetime";
@@ -20,13 +21,13 @@ interface Props {
     initialOffset: number;
     timezone: string;
     initialToday: string;
+    initialLoadedAt: number;
     from?: string;
     to?: string;
 }
 
-interface LiveArticlePage {
+interface ArticleFeedSnapshot extends SnapshotMeta {
     range: string;
-    serverSignature: string;
     articles: FeedArticle[];
     offset: number;
     today: string;
@@ -41,24 +42,24 @@ function articlePageSignature(articles: FeedArticle[], offset: number): string {
  * Client side of the article feed: header, auto-refresh, realtime updates,
  * and infinite scrolling on top of the server-rendered first page.
  */
-export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles: serverArticles, initialOffset: serverOffset, timezone: serverTimezone, initialToday: serverToday, from, to }: Readonly<Props>) {
+export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles: serverArticles, initialOffset: serverOffset, timezone: serverTimezone, initialToday: serverToday, initialLoadedAt, from, to }: Readonly<Props>) {
     const { user } = useAuth();
     const t = useTranslations("Articles");
-    // Effective first-page data: the server-rendered page, overridden by
-    // realtime refetches — but only while the refetched data belongs to the
-    // current date range, so changing the range in the calendar filter always
-    // shows the freshly rendered server data for the new range.
-    const [liveInitial, setLiveInitial] = useState<LiveArticlePage | null>(null);
     const range = `${from}|${to}`;
-    // Content signature of the server-rendered page. Refetched data is only
-    // used while both the range and this signature still match, so a
-    // same-range server re-render with changed data invalidates the live
-    // copy automatically.
-    const serverSignature = useMemo(
-        () => `${articlePageSignature(serverArticles, serverOffset)}|${serverTimezone}|${serverToday}`,
-        [serverArticles, serverOffset, serverTimezone, serverToday],
-    );
-    const live = liveInitial && liveInitial.range === range && liveInitial.serverSignature === serverSignature ? liveInitial : null;
+    const serverSnapshot = useMemo<ArticleFeedSnapshot>(() => ({
+        loadedAt: initialLoadedAt,
+        range,
+        articles: serverArticles,
+        offset: serverOffset,
+        today: serverToday,
+        timezone: serverTimezone,
+    }), [initialLoadedAt, range, serverArticles, serverOffset, serverTimezone, serverToday]);
+    // Effective first-page data: the server-rendered page, overridden by
+    // realtime refetches ordered by server start time. A snapshot from a
+    // different date range is ignored so changing the range in the calendar
+    // filter always shows the freshly rendered server data for the new range.
+    const { snapshot, commit } = useLiveServerSnapshot(serverSnapshot);
+    const live = snapshot.range === range ? snapshot : null;
     const initialArticles = live?.articles ?? serverArticles;
     const initialOffset = live?.offset ?? serverOffset;
     const initialToday = live?.today ?? serverToday;
@@ -83,6 +84,10 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const prependHeightRef = useRef<number | null>(null);
     const generationRef = useRef(0);
     const rangeRef = useRef(`${from}|${to}`);
+    const activeRangeRef = useRef(range);
+    useLayoutEffect(() => {
+        activeRangeRef.current = range;
+    }, [range]);
 
     // Reset to the fresh first page only when it actually changed, keeping loaded pages otherwise.
     const signature = `${articlePageSignature(initialArticles, initialOffset)}|${from}|${to}`;
@@ -122,19 +127,22 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const refetchInitial = useCallback(async ({ isCurrent }: RefreshContext) => {
         try {
             const fresh = await loadInitialArticlePage(from, to);
-            if (!isCurrent()) return;
-            setLiveInitial({
-                range: `${from}|${to}`,
-                serverSignature,
+            const freshRange = `${from}|${to}`;
+            commit({
+                loadedAt: fresh.loadedAt,
+                range: freshRange,
                 articles: fresh.articles,
                 offset: fresh.offset,
                 today: fresh.today,
                 timezone: fresh.timezone,
+            }, {
+                isCurrent,
+                isValid: () => activeRangeRef.current === freshRange,
             });
         } catch (err) {
             console.error("Failed to refresh article feed:", err);
         }
-    }, [from, to, serverSignature]);
+    }, [from, to, commit]);
 
     const { invalidate } = useCoalescedRealtimeRefresh({
         refetch: refetchInitial,
@@ -146,12 +154,11 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
         fallbackIntervalMs: 5 * 60_000,
     });
 
-    // Drop the live snapshot when the calendar range or server snapshot
-    // changes, and invalidate any in-flight refresh from the old inputs.
+    // Invalidate any in-flight refresh from old inputs when the calendar range
+    // or the server snapshot changes.
     useEffect(() => {
         invalidate();
-        setLiveInitial(null);
-    }, [range, serverSignature, invalidate]);
+    }, [range, serverSnapshot.loadedAt, invalidate]);
 
     const loadMore = useCallback(async (direction: "earlier" | "later") => {
         if (loadingRef.current || (direction === "later" ? !hasMore : offset === 0)) return;
