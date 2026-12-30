@@ -54,13 +54,13 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
     }, [initialAvailableUsers]);
 
     /**
-     * Targeted refetch of the first page, respecting the current selection.
-     * Background refreshes (realtime, safety net, visibility replay) pass
-     * `silent` so a transient failure does not flip the shared error state,
-     * which would disable infinite scrolling while the displayed page is
-     * still usable. Only user-initiated refreshes surface errors.
+     * Loads the first page for the given account filter. Background refreshes
+     * (realtime, safety net, visibility replay) pass `silent` so a transient
+     * failure does not flip the shared error state, which would disable
+     * infinite scrolling while the displayed page is still usable. Only
+     * user-initiated loads surface errors.
      */
-    const reloadInitial = useCallback((options?: { silent?: boolean; isCurrent?: () => boolean }) => {
+    const loadFirstPage = useCallback((users: string[], options?: { silent?: boolean; isCurrent?: () => boolean }) => {
         const silent = options?.silent ?? false;
         const id = ++requestId.current;
         const isStillCurrent = () => id === requestId.current && (options?.isCurrent?.() ?? true);
@@ -69,10 +69,10 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         // Silent (background) attempts leave an existing user-facing error
         // intact and only clear it once a refresh actually succeeds.
         if (!silent) setError(false);
-        loadInstagramPage(null, selected)
+        loadInstagramPage(null, users)
             .then((result) => { if (isStillCurrent()) { setPage(result); setError(false); } })
             .catch((err) => {
-                console.error("Failed to refresh Instagram feed:", err);
+                console.error("Failed to load Instagram feed:", err);
                 if (!silent && isStillCurrent()) setError(true);
             })
             .finally(() => {
@@ -81,7 +81,11 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
                     setLoading(false);
                 }
             });
-    }, [selected]);
+    }, []);
+
+    const reloadInitial = useCallback((options?: { silent?: boolean; isCurrent?: () => boolean }) => {
+        loadFirstPage(selected, options);
+    }, [loadFirstPage, selected]);
 
     useEffect(() => {
         if (selectionKey) {
@@ -90,16 +94,12 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         }
         const clearedSelection = !!previousSelectionKeyRef.current;
         previousSelectionKeyRef.current = "";
-        if (!clearedSelection) return;
-        requestId.current++;
-        loadingRef.current = false;
-        setLoading(false);
-        setError(false);
-        // Returning to "All" after a selection: refetch a current unfiltered
-        // page instead of restoring the stale mount-time server snapshot.
-        reloadInitial();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectionKey]);
+        if (clearedSelection) {
+            // Returning to "All" after a selection: refetch a current unfiltered
+            // page instead of restoring the stale mount-time server snapshot.
+            loadFirstPage([]);
+        }
+    }, [selectionKey, loadFirstPage]);
 
     // Adopt a genuinely changed server-rendered first page (for example after
     // a router.refresh), comparing content signatures so an identity-only prop
@@ -119,24 +119,9 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
 
     useEffect(() => {
         if (!selectionKey) return;
-        const id = ++requestId.current;
-        loadingRef.current = true;
-        setLoading(true);
-        setError(false);
-        loadInstagramPage(null, selectionKey.split("\0"))
-            .then((result) => { if (id === requestId.current) setPage(result); })
-            .catch((err) => {
-                console.error("Failed to filter Instagram feed:", err);
-                if (id === requestId.current) setError(true);
-            })
-            .finally(() => {
-                if (id === requestId.current) {
-                    loadingRef.current = false;
-                    setLoading(false);
-                }
-            });
+        loadFirstPage(selectionKey.split("\0"));
         return () => { requestId.current++; };
-    }, [selectionKey, retry]);
+    }, [selectionKey, retry, loadFirstPage]);
 
     const loadMore = useCallback(async () => {
         if (loadingRef.current || !page.hasMore || error) return;
