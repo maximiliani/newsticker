@@ -1,12 +1,12 @@
 import {SneakPeekClient} from "@/components/SneakPeekClient";
-import {loadUpcomingEvents} from "@/features/calendar/services/feed-actions";
+import {loadUpcomingEvents, type UpcomingEventsPage} from "@/features/calendar/services/feed-actions";
 import {DEFAULT_TIMEZONE} from "@/i18n/config";
 
 export async function SneakPeek({ searchParams }: { searchParams: Promise<{ from?: string, to?: string }> }) {
     const { from } = await searchParams;
     // Degrade gracefully: a failing calendar query must not take down the
     // whole homepage via the error boundary.
-    let initial;
+    let initial: UpcomingEventsPage;
     try {
         initial = await loadUpcomingEvents(from);
     } catch (error) {

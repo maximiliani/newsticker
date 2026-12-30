@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useAuth } from "@/lib/hooks/use-auth";
 import { CreateArticleButton } from "@/features/articles/components/create-article-button";
 import { NewsPreview } from "@/components/news-preview";
-import { useCoalescedRealtimeRefresh } from "@/lib/hooks/use-coalesced-refresh";
+import { useCoalescedRealtimeRefresh, type RefreshContext } from "@/lib/hooks/use-coalesced-refresh";
 import { loadArticlePage, loadInitialArticlePage } from "@/features/articles/services/feed-actions";
 import { ARTICLE_PAGE_SIZE, FeedArticle } from "@/features/articles/services/feed-types";
 import { eventDateKey, zonedLocalToIso } from "@/lib/utils/event-datetime";
@@ -24,6 +24,19 @@ interface Props {
     to?: string;
 }
 
+interface LiveArticlePage {
+    range: string;
+    serverSignature: string;
+    articles: FeedArticle[];
+    offset: number;
+    today: string;
+    timezone: string;
+}
+
+function articlePageSignature(articles: FeedArticle[], offset: number): string {
+    return articles.map((a) => `${a.id}:${a.modifiedAt?.getTime()}:${a.sortAt.getTime()}`).join("|") + `|${offset}`;
+}
+
 /**
  * Client side of the article feed: header, auto-refresh, realtime updates,
  * and infinite scrolling on top of the server-rendered first page.
@@ -35,15 +48,15 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     // realtime refetches — but only while the refetched data belongs to the
     // current date range, so changing the range in the calendar filter always
     // shows the freshly rendered server data for the new range.
-    const [liveInitial, setLiveInitial] = useState<{ range: string; serverSignature: string; articles: FeedArticle[]; offset: number; today: string; timezone: string } | null>(null);
+    const [liveInitial, setLiveInitial] = useState<LiveArticlePage | null>(null);
     const range = `${from}|${to}`;
     // Content signature of the server-rendered page. Refetched data is only
     // used while both the range and this signature still match, so a
     // same-range server re-render with changed data invalidates the live
     // copy automatically.
     const serverSignature = useMemo(
-        () => serverArticles.map((a) => `${a.id}:${a.modifiedAt?.getTime()}:${a.sortAt.getTime()}`).join("|") + `|${serverOffset}`,
-        [serverArticles, serverOffset],
+        () => `${articlePageSignature(serverArticles, serverOffset)}|${serverTimezone}|${serverToday}`,
+        [serverArticles, serverOffset, serverTimezone, serverToday],
     );
     const live = liveInitial && liveInitial.range === range && liveInitial.serverSignature === serverSignature ? liveInitial : null;
     const initialArticles = live?.articles ?? serverArticles;
@@ -51,12 +64,6 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const initialToday = live?.today ?? serverToday;
     const timezone = live?.timezone ?? serverTimezone;
 
-    // Drop the live snapshot when the calendar range changes, so the freshly
-    // rendered server data is used for the new range (and when returning to a
-    // previous range) until the next targeted refresh.
-    useEffect(() => {
-        setLiveInitial(null);
-    }, [range]);
     const [articles, setArticles] = useState(initialArticles);
     const [hasMore, setHasMore] = useState(initialArticles.length >= ARTICLE_PAGE_SIZE);
     const [offset, setOffset] = useState(initialOffset);
@@ -78,7 +85,7 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const rangeRef = useRef(`${from}|${to}`);
 
     // Reset to the fresh first page only when it actually changed, keeping loaded pages otherwise.
-    const signature = initialArticles.map((a) => `${a.id}:${a.modifiedAt?.getTime()}:${a.sortAt.getTime()}`).join("|") + `|${from}|${to}|${initialOffset}`;
+    const signature = `${articlePageSignature(initialArticles, initialOffset)}|${from}|${to}`;
     const previousSignatureRef = useRef(signature);
     const focusedDayRef = useRef(today);
     useEffect(() => {
@@ -109,25 +116,44 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     }, [timezone]);
 
     // Targeted refetch of the first page instead of a full-page server
-    // re-render (router.refresh()). The response is stamped with the range
-    // and server snapshot it was requested for, so a response that arrives
-    // after either changed is ignored automatically.
-    const refetchInitial = useCallback(() => {
-        loadInitialArticlePage(from, to)
-            .then((fresh) => setLiveInitial({ range: `${from}|${to}`, serverSignature, articles: fresh.articles, offset: fresh.offset, today: fresh.today, timezone: fresh.timezone }))
-            .catch((err) => console.error("Failed to refresh article feed:", err));
+    // re-render (router.refresh()). The freshness guard ensures only the
+    // latest request commits; a newer server snapshot or range change also
+    // invalidates in-flight results.
+    const refetchInitial = useCallback(async ({ isCurrent }: RefreshContext) => {
+        try {
+            const fresh = await loadInitialArticlePage(from, to);
+            if (!isCurrent()) return;
+            setLiveInitial({
+                range: `${from}|${to}`,
+                serverSignature,
+                articles: fresh.articles,
+                offset: fresh.offset,
+                today: fresh.today,
+                timezone: fresh.timezone,
+            });
+        } catch (err) {
+            console.error("Failed to refresh article feed:", err);
+        }
     }, [from, to, serverSignature]);
 
-    useCoalescedRealtimeRefresh({
+    const { invalidate } = useCoalescedRealtimeRefresh({
         refetch: refetchInitial,
-        buildChannel: (supabase, refresh) => supabase
-            .channel('articles_changes')
+        channelName: "articles_changes",
+        buildChannel: (supabase, refresh, channelName) => supabase
+            .channel(channelName)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, refresh),
         // Article visibility flips by clock time (visibility_from/to) without
         // a database write, so no realtime event fires — keep the shorter
         // 5-minute fallback this feed had before.
         fallbackIntervalMs: 5 * 60_000,
     });
+
+    // Drop the live snapshot when the calendar range or server snapshot
+    // changes, and invalidate any in-flight refresh from the old inputs.
+    useEffect(() => {
+        invalidate();
+        setLiveInitial(null);
+    }, [range, serverSignature, invalidate]);
 
     const loadMore = useCallback(async (direction: "earlier" | "later") => {
         if (loadingRef.current || (direction === "later" ? !hasMore : offset === 0)) return;

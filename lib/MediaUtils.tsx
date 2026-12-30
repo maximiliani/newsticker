@@ -3,7 +3,7 @@ export interface MediaItem {
   media_url: string;
   local_thumbnail_url?: string | null;
   thumbnail_url?: string | null;
-  download_status?: string;
+  download_status?: string | null;
 }
 
 /**
@@ -48,10 +48,11 @@ export function getMediaLoadingStrategy(media: MediaItem): {
   isLocal: boolean;
 } {
   const isLocal = isMediaLocallyAvailable(media);
-  
+  const primaryUrl = getPreferredMediaUrl(media);
+
   return {
-    primaryUrl: getPreferredMediaUrl(media),
-    fallbackUrl: isLocal ? media.media_url : undefined,
+    primaryUrl,
+    fallbackUrl: isLocal && media.media_url !== primaryUrl ? media.media_url : undefined,
     isLocal,
   };
 }

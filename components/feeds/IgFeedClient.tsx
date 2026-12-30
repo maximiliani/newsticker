@@ -5,7 +5,7 @@ import { loadInstagramAccounts, loadInstagramPage } from "@/features/instagram/s
 import type { InstagramFeedPage } from "@/features/instagram/services/feed-types";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { useCoalescedRealtimeRefresh } from "@/lib/hooks/use-coalesced-refresh";
+import { useCoalescedRealtimeRefresh, type RefreshContext } from "@/lib/hooks/use-coalesced-refresh";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import RefreshInstagramFeedsButton from "@/features/instagram/components/refresh-instagram-feeds-button";
@@ -43,28 +43,23 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
      * which would disable infinite scrolling while the displayed page is
      * still usable. Only user-initiated refreshes surface errors.
      */
-    const reloadInitial = useCallback((options?: { silent?: boolean }) => {
+    const reloadInitial = useCallback((options?: { silent?: boolean; isCurrent?: () => boolean }) => {
         const silent = options?.silent ?? false;
-        // A user-initiated load (filter change, retry) may be in flight.
-        // A silent refresh must not supersede it — bumping the request id
-        // would discard the pending response and leave the previous
-        // selection's posts displayed. The next realtime event or fallback
-        // tick retries instead.
-        if (silent && loadingRef.current) return;
         const id = ++requestId.current;
+        const isStillCurrent = () => id === requestId.current && (options?.isCurrent?.() ?? true);
         loadingRef.current = true;
         setLoading(true);
         // Silent (background) attempts leave an existing user-facing error
         // intact and only clear it once a refresh actually succeeds.
         if (!silent) setError(false);
         loadInstagramPage(null, selected)
-            .then((result) => { if (id === requestId.current) { setPage(result); setError(false); } })
+            .then((result) => { if (isStillCurrent()) { setPage(result); setError(false); } })
             .catch((err) => {
                 console.error("Failed to refresh Instagram feed:", err);
-                if (!silent && id === requestId.current) setError(true);
+                if (!silent && isStillCurrent()) setError(true);
             })
             .finally(() => {
-                if (id === requestId.current) {
+                if (isStillCurrent()) {
                     loadingRef.current = false;
                     setLoading(false);
                 }
@@ -151,20 +146,32 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
 
     // Background refetch: posts plus the account filter options, so newly
     // connected or removed accounts appear/disappear without a page reload.
-    const refetchInBackground = useCallback(() => {
-        reloadInitial({ silent: true });
-        loadInstagramAccounts()
-            .then((users) => setAvailableUsers(users))
-            .catch((err) => console.error("Failed to refresh Instagram accounts:", err));
+    const refetchInBackground = useCallback(async ({ isCurrent }: RefreshContext) => {
+        reloadInitial({ silent: true, isCurrent });
+        try {
+            const users = await loadInstagramAccounts();
+            if (isCurrent()) setAvailableUsers(users);
+        } catch (err) {
+            console.error("Failed to refresh Instagram accounts:", err);
+        }
     }, [reloadInitial]);
 
-    useCoalescedRealtimeRefresh({
+    const { replay } = useCoalescedRealtimeRefresh({
         refetch: refetchInBackground,
-        buildChannel: (supabase, refresh) => supabase.channel("instagram_posts_changes")
+        channelName: "instagram_posts_changes",
+        buildChannel: (supabase, refresh, channelName) => supabase.channel(channelName)
             .on("postgres_changes", { event: "*", schema: "public", table: "instagram_posts" }, refresh)
             .on("postgres_changes", { event: "*", schema: "public", table: "instagram_post_media" }, refresh)
             .on("postgres_changes", { event: "*", schema: "public", table: "instagram_accounts" }, refresh),
+        // A user-initiated filter load may be in flight. Defer background
+        // refreshes instead of superseding or dropping them; the effect below
+        // replays once the load settles.
+        canRefresh: () => !loadingRef.current,
     });
+
+    useEffect(() => {
+        if (!loading) replay();
+    }, [loading, replay]);
 
     return (
         <div className="flex flex-col h-full w-full min-w-0 overflow-hidden">

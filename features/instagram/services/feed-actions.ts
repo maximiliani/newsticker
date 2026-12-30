@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { getMediaLoadingStrategy, getPreferredThumbnailUrl } from "@/lib/MediaUtils";
 import type { IGPostData } from "@/features/instagram/components/instagram-post";
 import { z } from "zod";
 import { INSTAGRAM_PAGE_SIZE, type InstagramFeedCursor, type InstagramFeedPage } from "./feed-types";
@@ -64,14 +65,13 @@ export async function loadInstagramPage(cursor: InstagramFeedCursor | null = nul
         caption: row.caption ?? undefined,
         postedAt: row.posted_at ? new Date(row.posted_at) : new Date(row.timestamp * 1000),
         media: [...row.instagram_post_media].sort((a, b) => a.index - b.index).map((media) => {
-            const downloaded = media.download_status === "completed" && !!media.local_media_url;
-            const url = downloaded ? media.local_media_url! : media.media_url;
+            const { primaryUrl, fallbackUrl } = getMediaLoadingStrategy(media);
             return {
                 type: media.media_type,
-                url,
+                url: primaryUrl,
                 // Keep the Instagram URL as a fallback when serving the local CDN copy.
-                fallbackUrl: downloaded && media.media_url !== url ? media.media_url : undefined,
-                posterUrl: media.local_thumbnail_url ?? media.thumbnail_url ?? undefined,
+                fallbackUrl,
+                posterUrl: getPreferredThumbnailUrl(media) ?? undefined,
             };
         }),
     }));

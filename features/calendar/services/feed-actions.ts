@@ -20,6 +20,21 @@ export interface UpcomingEventsPage {
     failed?: boolean;
 }
 
+type RelatedRow<T> = T | T[] | null;
+
+interface CalendarEventRow {
+    id: string | number;
+    event_start: string;
+    timezone: string | null;
+    is_all_day: boolean | null;
+    articles: RelatedRow<{ id: string; title: string | null }>;
+    calendar_subscriptions: RelatedRow<{ color: string | null }>;
+}
+
+function firstRelated<T>(value: RelatedRow<T>): T | null {
+    return Array.isArray(value) ? (value[0] ?? null) : value;
+}
+
 /**
  * Loads the next 14 days of calendar events for the homepage
  * "Upcoming Events" panel.
@@ -66,16 +81,21 @@ export async function loadUpcomingEvents(from?: string): Promise<UpcomingEventsP
         throw new Error('Failed to load upcoming events');
     }
 
+    const rows = (events ?? []) as CalendarEventRow[];
     return {
         defaultTimezone,
-        events: (events ?? []).map((event: any) => ({
-            id: String(event.id),
-            eventStart: event.event_start,
-            timezone: event.timezone ?? null,
-            isAllDay: !!event.is_all_day,
-            articleId: event.articles?.id ?? null,
-            articleTitle: event.articles?.title ?? null,
-            color: event.calendar_subscriptions?.color || '#3B82F6',
-        })),
+        events: rows.map((event) => {
+            const article = firstRelated(event.articles);
+            const subscription = firstRelated(event.calendar_subscriptions);
+            return {
+                id: String(event.id),
+                eventStart: event.event_start,
+                timezone: event.timezone ?? null,
+                isAllDay: !!event.is_all_day,
+                articleId: article?.id ?? null,
+                articleTitle: article?.title ?? null,
+                color: subscription?.color || '#3B82F6',
+            };
+        }),
     };
 }
