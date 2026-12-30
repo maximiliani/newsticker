@@ -40,9 +40,7 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
     useCoalescedRealtimeRefresh({
         refetch,
         channelName: "calendar_events_changes",
-        buildChannel: (supabase, refresh, channelName) => supabase
-            .channel(channelName)
-            .on("postgres_changes", { event: "*", schema: "public", table: "calendar_events" }, refresh),
+        tables: ["calendar_events"],
     });
 
     // Adopt only server snapshots that are newer than the latest applied

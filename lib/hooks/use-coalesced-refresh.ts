@@ -15,13 +15,15 @@ export interface RefreshContext {
     isCurrent: () => boolean;
 }
 
+export type RealtimeTable = string | { table: string; event?: "*" | "INSERT" | "UPDATE" | "DELETE" };
+
 interface Options {
     /** Performs the actual (targeted) refresh. Use `isCurrent` before committing the result. */
     refetch: (context: RefreshContext) => void | Promise<void>;
     /** Base topic name for the realtime channel. A unique suffix is added per subscription. */
     channelName: string;
-    /** Builds the Supabase realtime channel wired to the coalesced refresh trigger. */
-    buildChannel: (supabase: SupabaseClient, refresh: () => void, channelName: string) => RealtimeChannel;
+    /** Public tables to subscribe to via Supabase realtime postgres_changes. */
+    tables: RealtimeTable[];
     /** Minimum time between refreshes. */
     minIntervalMs?: number;
     /**
@@ -30,10 +32,24 @@ interface Options {
      */
     fallbackIntervalMs?: number;
     /**
-     * Optional guard checked before a refresh runs. Returning false defers the
-     * refresh (without consuming the minimum interval) until `replay()` is called.
+     * While true, refreshes are deferred (without consuming the minimum
+     * interval) and replayed automatically once this becomes false.
      */
-    canRefresh?: () => boolean;
+    busy?: boolean;
+}
+
+function subscribeToTables(
+    supabase: SupabaseClient,
+    channelName: string,
+    tables: RealtimeTable[],
+    refresh: () => void,
+): RealtimeChannel {
+    const channel = supabase.channel(channelName);
+    for (const entry of tables) {
+        const { table, event = "*" } = typeof entry === "string" ? { table: entry } : entry;
+        channel.on("postgres_changes", { event, schema: "public", table }, refresh);
+    }
+    return channel;
 }
 
 /**
@@ -48,45 +64,58 @@ interface Options {
 export function useCoalescedRealtimeRefresh({
     refetch,
     channelName,
-    buildChannel,
+    tables,
     minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
     fallbackIntervalMs = DEFAULT_FALLBACK_INTERVAL_MS,
-    canRefresh,
+    busy = false,
 }: Options) {
     const refetchRef = useRef(refetch);
-    refetchRef.current = refetch;
-    const buildChannelRef = useRef(buildChannel);
-    buildChannelRef.current = buildChannel;
-    const canRefreshRef = useRef(canRefresh);
-    canRefreshRef.current = canRefresh;
+    const tablesRef = useRef(tables);
+    const busyRef = useRef(busy);
     const lastRefreshAtRef = useRef(0);
     const pendingRef = useRef(false);
     const requestSeqRef = useRef(0);
     const activeRef = useRef(false);
-    const replayRef = useRef<() => void>(() => {});
+    const replayPendingRef = useRef<() => void>(() => {});
+
+    useEffect(() => {
+        refetchRef.current = refetch;
+    }, [refetch]);
+
+    useEffect(() => {
+        tablesRef.current = tables;
+    });
+
+    useEffect(() => {
+        busyRef.current = busy;
+        if (!busy) replayPendingRef.current();
+    }, [busy]);
 
     const invalidate = useCallback(() => {
         requestSeqRef.current++;
     }, []);
 
-    const replay = useCallback(() => {
-        replayRef.current();
-    }, []);
+    const tablesKey = JSON.stringify(tables);
 
     useEffect(() => {
         activeRef.current = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let fallbackTimer: ReturnType<typeof setInterval> | undefined;
+
+        const clearScheduled = () => {
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
+        };
 
         const runRefetch = () => {
             // A direct refresh (fallback tick, visibility replay) must cancel
             // any armed coalescing timeout, or that timeout would fire right
             // after and violate the minimum refresh interval.
-            if (timer) {
-                clearTimeout(timer);
-                timer = undefined;
-            }
-            if (canRefreshRef.current && !canRefreshRef.current()) {
-                // Defer without consuming the rate limit; the caller replays
+            clearScheduled();
+            if (busyRef.current) {
+                // Defer without consuming the rate limit; replayPending runs
                 // once the blocking work settles.
                 pendingRef.current = true;
                 return;
@@ -100,9 +129,8 @@ export function useCoalescedRealtimeRefresh({
             });
         };
 
-        const refresh = () => {
-            if (timer) clearTimeout(timer);
-            const wait = Math.max(COALESCE_MS, minIntervalMs - (Date.now() - lastRefreshAtRef.current));
+        const schedule = (delay: number) => {
+            clearScheduled();
             timer = setTimeout(() => {
                 timer = undefined;
                 if (document.visibilityState !== "visible") {
@@ -110,26 +138,28 @@ export function useCoalescedRealtimeRefresh({
                     return;
                 }
                 runRefetch();
-            }, wait);
+            }, delay);
+        };
+
+        const scheduleRefresh = () => {
+            schedule(Math.max(COALESCE_MS, minIntervalMs - (Date.now() - lastRefreshAtRef.current)));
         };
 
         const replayPending = () => {
-            if (!pendingRef.current || document.visibilityState !== "visible") return;
-            if (canRefreshRef.current && !canRefreshRef.current()) return;
+            if (!pendingRef.current || document.visibilityState !== "visible" || busyRef.current) return;
             if (Date.now() - lastRefreshAtRef.current < minIntervalMs) {
-                refresh();
+                scheduleRefresh();
                 return;
             }
             runRefetch();
         };
-        replayRef.current = replayPending;
+        replayPendingRef.current = replayPending;
 
         const onVisibilityChange = () => {
             if (document.visibilityState === "visible") replayPending();
         };
         document.addEventListener("visibilitychange", onVisibilityChange);
 
-        let fallbackTimer: ReturnType<typeof setInterval> | undefined;
         if (fallbackIntervalMs > 0) {
             fallbackTimer = setInterval(() => {
                 if (document.visibilityState !== "visible") {
@@ -142,7 +172,8 @@ export function useCoalescedRealtimeRefresh({
                     // Defer the blocked tick instead of dropping it, so a
                     // clock-driven change (e.g. an article becoming visible)
                     // is picked up once the minimum interval expires.
-                    if (!timer) refresh();
+                    pendingRef.current = true;
+                    if (!timer) scheduleRefresh();
                     return;
                 }
                 runRefetch();
@@ -153,21 +184,21 @@ export function useCoalescedRealtimeRefresh({
         // A unique topic per effect setup avoids reusing a channel that is
         // still leaving after an unmount/remount (or React StrictMode replay).
         const uniqueChannelName = `${channelName}-${++channelSequence}`;
-        // The helper owns subscribing so callers cannot forget it.
-        const channel = buildChannelRef.current(supabase, refresh, uniqueChannelName).subscribe();
+        const channel = subscribeToTables(supabase, uniqueChannelName, tablesRef.current, scheduleRefresh).subscribe();
 
         return () => {
             activeRef.current = false;
             requestSeqRef.current++;
-            if (timer) clearTimeout(timer);
+            clearScheduled();
             if (fallbackTimer) clearInterval(fallbackTimer);
             document.removeEventListener("visibilitychange", onVisibilityChange);
             void supabase.removeChannel(channel);
         };
-        // The refetch, channel builder, and guard are read through refs, so
-        // re-subscribing is not tied to their inline identities.
+        // refetch, tables, and busy are read through refs so the subscription
+        // is not torn down on their identity changes. tablesKey re-subscribes
+        // only when the table list content changes.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [channelName, minIntervalMs, fallbackIntervalMs]);
+    }, [channelName, tablesKey, minIntervalMs, fallbackIntervalMs]);
 
-    return { invalidate, replay };
+    return { invalidate };
 }

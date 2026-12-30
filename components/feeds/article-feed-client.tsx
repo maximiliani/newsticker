@@ -139,9 +139,7 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const { invalidate } = useCoalescedRealtimeRefresh({
         refetch: refetchInitial,
         channelName: "articles_changes",
-        buildChannel: (supabase, refresh, channelName) => supabase
-            .channel(channelName)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, refresh),
+        tables: ["articles"],
         // Article visibility flips by clock time (visibility_from/to) without
         // a database write, so no realtime event fires — keep the shorter
         // 5-minute fallback this feed had before.

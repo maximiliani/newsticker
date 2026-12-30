@@ -186,22 +186,15 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         }
     }, [reloadInitial]);
 
-    const { replay } = useCoalescedRealtimeRefresh({
+    useCoalescedRealtimeRefresh({
         refetch: refetchInBackground,
         channelName: "instagram_posts_changes",
-        buildChannel: (supabase, refresh, channelName) => supabase.channel(channelName)
-            .on("postgres_changes", { event: "*", schema: "public", table: "instagram_posts" }, refresh)
-            .on("postgres_changes", { event: "*", schema: "public", table: "instagram_post_media" }, refresh)
-            .on("postgres_changes", { event: "*", schema: "public", table: "instagram_accounts" }, refresh),
-        // A user-initiated filter load may be in flight. Defer background
-        // refreshes instead of superseding or dropping them; the effect below
-        // replays once the load settles.
-        canRefresh: () => !loadingRef.current,
+        tables: ["instagram_posts", "instagram_post_media", "instagram_accounts"],
+        // A user-initiated filter load or pagination request may be in flight.
+        // Defer background refreshes instead of superseding or dropping them;
+        // the hook replays once loading settles.
+        busy: loading,
     });
-
-    useEffect(() => {
-        if (!loading) replay();
-    }, [loading, replay]);
 
     return (
         <div className="flex flex-col h-full w-full min-w-0 overflow-hidden">
