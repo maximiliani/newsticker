@@ -10,7 +10,10 @@ export const config = {
     /*
      * Match all request paths except:
      * - api routes (they handle their own authentication, route-specific:
-     *   lib/api/auth.ts helpers, direct getUser() calls, or the OAuth callback)
+     *   lib/api/auth.ts helpers, direct getUser() calls, or the OAuth callback).
+     *   Session refresh on expired access tokens therefore only happens on
+     *   page requests; long-lived pages calling API routes rely on the page
+     *   having refreshed the session.
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
