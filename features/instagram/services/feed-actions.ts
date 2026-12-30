@@ -2,9 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { getMediaLoadingStrategy, getPreferredThumbnailUrl } from "@/lib/MediaUtils";
-import type { IGPostData } from "@/features/instagram/components/instagram-post";
 import { z } from "zod";
-import { INSTAGRAM_PAGE_SIZE, type InstagramFeedCursor, type InstagramFeedPage } from "./feed-types";
+import { INSTAGRAM_PAGE_SIZE, type IGPostData, type InstagramFeedCursor, type InstagramFeedPage } from "./feed-types";
 
 const feedRows = z.array(z.object({
     id: z.string().regex(/^\d+$/),
