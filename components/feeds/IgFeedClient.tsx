@@ -15,6 +15,17 @@ interface IgFeedClientProps {
     availableUsers: string[];
 }
 
+function instagramPageSignature(page: InstagramFeedPage): string {
+    return page.posts.map((post) => [
+        post.id,
+        post.postedAt.getTime(),
+        post.username,
+        post.userAvatar,
+        post.caption ?? "",
+        post.media.map((media) => `${media.type}:${media.url}:${media.fallbackUrl ?? ""}:${media.posterUrl ?? ""}`).join(","),
+    ].join(":")).join("|") + `|${page.hasMore}|${page.nextCursor ? `${page.nextCursor.timestamp}:${page.nextCursor.id}` : ""}`;
+}
+
 export function IgFeedClient({ initialPage, availableUsers: initialAvailableUsers }: IgFeedClientProps) {
     const t = useTranslations("Instagram");
     const [page, setPage] = useState(initialPage);
@@ -29,10 +40,16 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
     const loadingRef = useRef(false);
     const selectionKey = selected.join("\0");
     const previousSelectionKeyRef = useRef(selectionKey);
+    const serverPageSignatureRef = useRef(instagramPageSignature(initialPage));
+    const serverUsersSignatureRef = useRef(initialAvailableUsers.join("\0"));
 
-    // Consume updated server-provided account lists after navigation instead
-    // of keeping the mount-time list until the next background refresh.
+    // Consume updated server-provided account lists after navigation, but only
+    // when their content actually changed so an identity-only prop update from
+    // a parent re-render cannot overwrite a fresher background fetch.
     useEffect(() => {
+        const signature = initialAvailableUsers.join("\0");
+        if (signature === serverUsersSignatureRef.current) return;
+        serverUsersSignatureRef.current = signature;
         setAvailableUsers(initialAvailableUsers);
     }, [initialAvailableUsers]);
 
@@ -73,19 +90,32 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         }
         const clearedSelection = !!previousSelectionKeyRef.current;
         previousSelectionKeyRef.current = "";
+        if (!clearedSelection) return;
         requestId.current++;
         loadingRef.current = false;
         setLoading(false);
         setError(false);
-        if (clearedSelection) {
-            // Returning to "All" after a selection: refetch a current unfiltered
-            // page instead of restoring the stale mount-time server snapshot.
-            reloadInitial();
-            return;
-        }
+        // Returning to "All" after a selection: refetch a current unfiltered
+        // page instead of restoring the stale mount-time server snapshot.
+        reloadInitial();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectionKey]);
+
+    // Adopt a genuinely changed server-rendered first page (for example after
+    // a router.refresh), comparing content signatures so an identity-only prop
+    // update from a parent re-render cannot overwrite live-refreshed data.
+    useEffect(() => {
+        const signature = instagramPageSignature(initialPage);
+        if (signature === serverPageSignatureRef.current) return;
+        serverPageSignatureRef.current = signature;
+        if (selectionKey) return;
+        requestId.current++;
+        loadingRef.current = false;
+        setLoading(false);
+        setError(false);
         setPage(initialPage);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [initialPage, selectionKey]);
+    }, [initialPage]);
 
     useEffect(() => {
         if (!selectionKey) return;
@@ -106,7 +136,7 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
                 }
             });
         return () => { requestId.current++; };
-    }, [selectionKey, initialPage, retry]);
+    }, [selectionKey, retry]);
 
     const loadMore = useCallback(async () => {
         if (loadingRef.current || !page.hasMore || error) return;
