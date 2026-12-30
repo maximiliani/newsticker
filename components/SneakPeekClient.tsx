@@ -29,7 +29,7 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
     const refetch = useCallback(async ({ isCurrent }: RefreshContext) => {
         try {
             const fresh = await loadUpcomingEvents(from);
-            if (!isCurrent()) return;
+            if (!isCurrent() || fresh.loadedAt <= latestLoadedAtRef.current) return;
             latestLoadedAtRef.current = fresh.loadedAt;
             setData(fresh);
         } catch (err) {
@@ -37,7 +37,7 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
         }
     }, [from]);
 
-    const { invalidate } = useCoalescedRealtimeRefresh({
+    useCoalescedRealtimeRefresh({
         refetch,
         channelName: "calendar_events_changes",
         buildChannel: (supabase, refresh, channelName) => supabase
@@ -45,16 +45,16 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
             .on("postgres_changes", { event: "*", schema: "public", table: "calendar_events" }, refresh),
     });
 
-    // Adopt only server snapshots that are newer than the latest successful
-    // client refresh, so a snapshot read before a calendar change cannot
-    // discard or overwrite the refresh for that change. A failed snapshot
-    // must not overwrite good data.
+    // Adopt only server snapshots that are newer than the latest applied
+    // snapshot, so a stale render cannot overwrite a newer client refresh.
+    // Do not invalidate a pending refresh: it may have started after this
+    // snapshot and is ordered by its own loadedAt when it resolves. A failed
+    // snapshot must not overwrite good data.
     useEffect(() => {
         if (initial.failed || initial.loadedAt <= latestLoadedAtRef.current) return;
-        invalidate();
         latestLoadedAtRef.current = initial.loadedAt;
         setData(initial);
-    }, [initial, invalidate]);
+    }, [initial]);
 
     return (
         <div className="p-2 h-full overflow-hidden flex flex-col">
