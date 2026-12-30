@@ -30,6 +30,12 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
     const selectionKey = selected.join("\0");
     const previousSelectionKeyRef = useRef(selectionKey);
 
+    // Consume updated server-provided account lists after navigation instead
+    // of keeping the mount-time list until the next background refresh.
+    useEffect(() => {
+        setAvailableUsers(initialAvailableUsers);
+    }, [initialAvailableUsers]);
+
     /**
      * Targeted refetch of the first page, respecting the current selection.
      * Background refreshes (realtime, safety net, visibility replay) pass
@@ -42,9 +48,11 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         const id = ++requestId.current;
         loadingRef.current = true;
         setLoading(true);
-        setError(false);
+        // Silent (background) attempts leave an existing user-facing error
+        // intact and only clear it once a refresh actually succeeds.
+        if (!silent) setError(false);
         loadInstagramPage(null, selected)
-            .then((result) => { if (id === requestId.current) setPage(result); })
+            .then((result) => { if (id === requestId.current) { setPage(result); setError(false); } })
             .catch((err) => {
                 console.error("Failed to refresh Instagram feed:", err);
                 if (!silent && id === requestId.current) setError(true);
