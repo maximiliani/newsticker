@@ -17,9 +17,8 @@ function formatEventStart(start: string, timezone: string | null, isAllDay: bool
 
 /**
  * Client side of the homepage "Upcoming Events" panel: renders the
- * server-loaded events and keeps them fresh via realtime subscriptions for
- * calendar events, subscription colors, and the default timezone, with a
- * 30-minute safety net for unattended displays.
+ * server-loaded events and keeps them fresh via a calendar_events realtime
+ * subscription, with a 30-minute safety net for unattended displays.
  */
 export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage; from?: string }) {
     const t = useTranslations("Calendar");
@@ -41,14 +40,7 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
         channelName: "calendar_events_changes",
         buildChannel: (supabase, refresh, channelName) => supabase
             .channel(channelName)
-            .on("postgres_changes", { event: "*", schema: "public", table: "calendar_events" }, refresh)
-            .on("postgres_changes", { event: "*", schema: "public", table: "calendar_subscriptions" }, refresh)
-            .on("postgres_changes", {
-                event: "*",
-                schema: "public",
-                table: "app_settings",
-                filter: "key=eq.default_timezone",
-            }, refresh),
+            .on("postgres_changes", { event: "*", schema: "public", table: "calendar_events" }, refresh),
     });
 
     // Adopt newer valid server snapshots (e.g. after a failed initial query
