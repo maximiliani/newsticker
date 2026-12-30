@@ -9,7 +9,8 @@ export const config = {
   matcher: [
     /*
      * Match all request paths except:
-     * - api routes (they authenticate themselves via lib/api/auth.ts)
+     * - api routes (they handle their own authentication, route-specific:
+     *   lib/api/auth.ts helpers, direct getUser() calls, or the OAuth callback)
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
