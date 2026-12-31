@@ -178,12 +178,24 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
     // Remove deleted posts from the displayed list immediately; the coalesced
     // refetch below reconciles the rest of the page afterwards.
     const handleDelete = useCallback((table: string, oldRecord: Record<string, unknown>) => {
-        if (table !== "instagram_posts" || typeof oldRecord.id !== "string") return;
-        const deletedId = oldRecord.id;
-        setPage((previous) => ({
-            ...previous,
-            posts: previous.posts.filter((post) => post.id !== deletedId),
-        }));
+        if (table !== "instagram_posts") return;
+        // `instagram_posts.id` is BIGINT: the app loads it as text, while
+        // realtime DELETE payloads deliver it as a number, so accept both.
+        const rawId = oldRecord.id;
+        if (typeof rawId !== "string" && typeof rawId !== "number") return;
+        setPage((previous) => {
+            const matches = previous.posts.filter((post) =>
+                typeof rawId === "string" ? post.id === rawId : Number(post.id) === rawId);
+            // Numeric IDs above Number.MAX_SAFE_INTEGER can round onto another
+            // post; only remove an unambiguous match and let the coalesced
+            // refetch reconcile anything else.
+            if (matches.length !== 1) return previous;
+            const removed = matches[0];
+            return {
+                ...previous,
+                posts: previous.posts.filter((post) => post !== removed),
+            };
+        });
     }, []);
 
     useCoalescedRealtimeRefresh({

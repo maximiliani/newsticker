@@ -153,6 +153,11 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
         if (table !== "articles" || typeof oldRecord.id !== "string") return;
         const deletedId = oldRecord.id;
         const wasLoaded = articles.some((article) => article.id === deletedId);
+        // Discard any pagination request that started before this delete: its
+        // absolute `endOffset` write would otherwise overwrite the decrement
+        // below, and a page fetched before the delete can count a row that no
+        // longer exists.
+        generationRef.current++;
         setArticles((previous) => previous.filter((article) => article.id !== deletedId));
         if (wasLoaded) {
             setEndOffset((end) => Math.max(0, end - 1));
