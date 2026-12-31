@@ -47,8 +47,10 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
 
     useCoalescedRealtimeRefresh({
         refetch,
+        // Also watch subscription metadata so colour/name edits refresh the
+        // panel without waiting for the fallback interval.
         channelName: "calendar_events_changes",
-        tables: ["calendar_events"],
+        tables: ["calendar_events", "calendar_subscriptions"],
         onDelete: handleDelete,
     });
 

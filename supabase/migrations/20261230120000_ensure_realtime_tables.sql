@@ -10,6 +10,7 @@ ALTER TABLE public.instagram_posts REPLICA IDENTITY FULL;
 ALTER TABLE public.instagram_accounts REPLICA IDENTITY FULL;
 ALTER TABLE public.instagram_post_media REPLICA IDENTITY FULL;
 ALTER TABLE public.calendar_events REPLICA IDENTITY FULL;
+ALTER TABLE public.calendar_subscriptions REPLICA IDENTITY FULL;
 
 DO $$
 DECLARE
@@ -20,7 +21,8 @@ BEGIN
         'instagram_posts',
         'instagram_accounts',
         'instagram_post_media',
-        'calendar_events'
+        'calendar_events',
+        'calendar_subscriptions'
     ] LOOP
         IF NOT EXISTS (
             SELECT 1 FROM pg_publication_tables
