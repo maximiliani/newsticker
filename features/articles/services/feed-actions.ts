@@ -83,7 +83,6 @@ export interface InitialArticlePage {
 
 /** Start close to today, leaving a couple of earlier articles available for context. */
 export async function loadInitialArticlePage(from?: string, to?: string): Promise<InitialArticlePage> {
-    const loadedAt = Date.now();
     const supabase = await createClient();
     const now = new Date();
     const { data: setting, error: timezoneError } = await supabase
@@ -111,6 +110,9 @@ export async function loadInitialArticlePage(from?: string, to?: string): Promis
         query = query.lte('visibility_from', now.toISOString())
             .or(`visibility_to.is.null,visibility_to.gte.${now.toISOString()}`);
     }
+    // Stamp when the actual article reads start so a slow timezone lookup
+    // cannot give newer article data an older ordering timestamp.
+    const loadedAt = Date.now();
     const { count, error } = await query;
     if (error || count === null) {
         console.error('Failed to locate today in article feed:', error);

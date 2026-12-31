@@ -36,7 +36,6 @@ interface CalendarEventRow {
  * "Upcoming Events" panel.
  */
 export async function loadUpcomingEvents(from?: string): Promise<UpcomingEventsPage> {
-    const loadedAt = Date.now();
     const supabase = await createClient();
     const { data: tzSetting } = await supabase
         .from('app_settings')
@@ -58,6 +57,9 @@ export async function loadUpcomingEvents(from?: string): Promise<UpcomingEventsP
     const endDate = new Date(startDate);
     endDate.setDate(startDate.getDate() + 14);
 
+    // Stamp when the actual events read starts so a slow preliminary query
+    // cannot give newer event data an older ordering timestamp.
+    const loadedAt = Date.now();
     const { data: events, error } = await supabase
         .from('calendar_events')
         .select(`
