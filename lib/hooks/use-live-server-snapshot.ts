@@ -42,5 +42,10 @@ export function useLiveServerSnapshot<T extends SnapshotMeta>(initial: T) {
         setSnapshot(fresh);
     }, []);
 
-    return { snapshot, commit };
+    /** Applies a local optimistic change, e.g. removing a deleted row immediately. */
+    const update = useCallback((updater: (current: T) => T) => {
+        setSnapshot((current) => updater(current));
+    }, []);
+
+    return { snapshot, commit, update };
 }

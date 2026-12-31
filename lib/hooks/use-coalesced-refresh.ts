@@ -24,6 +24,12 @@ interface Options {
     channelName: string;
     /** Public tables to subscribe to via Supabase realtime postgres_changes. */
     tables: RealtimeTable[];
+    /**
+     * Called synchronously for DELETE events, before the coalesced refetch,
+     * so callers can remove the row from local state immediately. Under RLS
+     * `oldRecord` only contains the primary key columns.
+     */
+    onDelete?: (table: string, oldRecord: Record<string, unknown>) => void;
     /** Minimum time between refreshes. */
     minIntervalMs?: number;
     /**
@@ -43,13 +49,27 @@ function subscribeToTables(
     channelName: string,
     tables: RealtimeTable[],
     refresh: () => void,
-): RealtimeChannel {
-    const channel = supabase.channel(channelName);
-    for (const entry of tables) {
+    onDelete: (table: string, oldRecord: Record<string, unknown>) => void,
+): RealtimeChannel[] {
+    // One channel per table so a binding for an unpublished/invalid table
+    // cannot reject delivery for the other tables.
+    return tables.map((entry) => {
         const { table, event = "*" } = typeof entry === "string" ? { table: entry } : entry;
-        channel.on("postgres_changes", { event, schema: "public", table }, refresh);
-    }
-    return channel;
+        const topic = `${channelName}-${table}-${++channelSequence}`;
+        return supabase
+            .channel(topic)
+            .on("postgres_changes", { event, schema: "public", table }, (payload) => {
+                if (payload.eventType === "DELETE") {
+                    onDelete(table, payload.old as Record<string, unknown>);
+                }
+                refresh();
+            })
+            .subscribe((status, error) => {
+                if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+                    console.error(`Realtime channel ${topic} failed: ${status}`, error);
+                }
+            });
+    });
 }
 
 /**
@@ -65,12 +85,14 @@ export function useCoalescedRealtimeRefresh({
     refetch,
     channelName,
     tables,
+    onDelete,
     minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
     fallbackIntervalMs = DEFAULT_FALLBACK_INTERVAL_MS,
     busy = false,
 }: Options) {
     const refetchRef = useRef(refetch);
     const tablesRef = useRef(tables);
+    const onDeleteRef = useRef(onDelete);
     const busyRef = useRef(busy);
     const lastRefreshAtRef = useRef(0);
     const pendingRef = useRef(false);
@@ -85,6 +107,10 @@ export function useCoalescedRealtimeRefresh({
     useEffect(() => {
         tablesRef.current = tables;
     });
+
+    useEffect(() => {
+        onDeleteRef.current = onDelete;
+    }, [onDelete]);
 
     useEffect(() => {
         busyRef.current = busy;
@@ -181,10 +207,15 @@ export function useCoalescedRealtimeRefresh({
         }
 
         const supabase = createClient();
-        // A unique topic per effect setup avoids reusing a channel that is
+        // Unique topics per table/effect setup avoid reusing a channel that is
         // still leaving after an unmount/remount (or React StrictMode replay).
-        const uniqueChannelName = `${channelName}-${++channelSequence}`;
-        const channel = subscribeToTables(supabase, uniqueChannelName, tablesRef.current, scheduleRefresh).subscribe();
+        const channels = subscribeToTables(
+            supabase,
+            channelName,
+            tablesRef.current,
+            scheduleRefresh,
+            (table, oldRecord) => onDeleteRef.current?.(table, oldRecord),
+        );
 
         return () => {
             activeRef.current = false;
@@ -192,7 +223,7 @@ export function useCoalescedRealtimeRefresh({
             clearScheduled();
             if (fallbackTimer) clearInterval(fallbackTimer);
             document.removeEventListener("visibilitychange", onVisibilityChange);
-            void supabase.removeChannel(channel);
+            channels.forEach((channel) => { void supabase.removeChannel(channel); });
         };
         // refetch, tables, and busy are read through refs so the subscription
         // is not torn down on their identity changes. tablesKey re-subscribes

@@ -144,10 +144,19 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
         }
     }, [from, to, commit]);
 
+    // Remove deleted articles immediately, including ones in already-loaded
+    // pages beyond the first page that the targeted refetch does not touch.
+    const handleDelete = useCallback((table: string, oldRecord: Record<string, unknown>) => {
+        if (table !== "articles" || typeof oldRecord.id !== "string") return;
+        const deletedId = oldRecord.id;
+        setArticles((previous) => previous.filter((article) => article.id !== deletedId));
+    }, []);
+
     const { invalidate } = useCoalescedRealtimeRefresh({
         refetch: refetchInitial,
         channelName: "articles_changes",
         tables: ["articles"],
+        onDelete: handleDelete,
         // Article visibility flips by clock time (visibility_from/to) without
         // a database write, so no realtime event fires — keep the shorter
         // 5-minute fallback this feed had before.

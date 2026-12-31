@@ -25,7 +25,7 @@ function formatEventStart(start: string, timezone: string | null, isAllDay: bool
 export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage; from?: string }) {
     const t = useTranslations("Calendar");
     const locale = useLocale();
-    const { snapshot: data, commit } = useLiveServerSnapshot(initial);
+    const { snapshot: data, commit, update } = useLiveServerSnapshot(initial);
 
     const refetch = useCallback(async ({ isCurrent }: RefreshContext) => {
         try {
@@ -36,10 +36,20 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
         }
     }, [from, commit]);
 
+    const handleDelete = useCallback((table: string, oldRecord: Record<string, unknown>) => {
+        if (table !== "calendar_events" || typeof oldRecord.id !== "string") return;
+        const deletedId = oldRecord.id;
+        update((current) => ({
+            ...current,
+            events: current.events.filter((event) => event.id !== deletedId),
+        }));
+    }, [update]);
+
     useCoalescedRealtimeRefresh({
         refetch,
         channelName: "calendar_events_changes",
         tables: ["calendar_events"],
+        onDelete: handleDelete,
     });
 
     return (

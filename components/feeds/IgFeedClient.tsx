@@ -171,10 +171,22 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         }
     }, [reloadInitial]);
 
+    // Remove deleted posts from the displayed list immediately; the coalesced
+    // refetch below reconciles the rest of the page afterwards.
+    const handleDelete = useCallback((table: string, oldRecord: Record<string, unknown>) => {
+        if (table !== "instagram_posts" || typeof oldRecord.id !== "string") return;
+        const deletedId = oldRecord.id;
+        setPage((previous) => ({
+            ...previous,
+            posts: previous.posts.filter((post) => post.id !== deletedId),
+        }));
+    }, []);
+
     useCoalescedRealtimeRefresh({
         refetch: refetchInBackground,
         channelName: "instagram_posts_changes",
         tables: ["instagram_posts", "instagram_post_media", "instagram_accounts"],
+        onDelete: handleDelete,
         // A user-initiated filter load or pagination request may be in flight.
         // Defer background refreshes instead of superseding or dropping them;
         // the hook replays once loading settles.
