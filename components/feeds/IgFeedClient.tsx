@@ -70,7 +70,10 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
                 if (!silent && isStillCurrent()) setError(true);
             })
             .finally(() => {
-                if (isStillCurrent()) {
+                // Release the shared loading/busy state based on the request
+                // slot alone: a background refresh invalidated by a realtime
+                // DELETE must still settle so the pending refresh can run.
+                if (id === requestId.current) {
                     loadingRef.current = false;
                     setLoading(false);
                 }

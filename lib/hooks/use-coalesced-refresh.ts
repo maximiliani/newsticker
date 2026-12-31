@@ -218,7 +218,14 @@ export function useCoalescedRealtimeRefresh({
             channelName,
             tablesRef.current,
             scheduleRefresh,
-            (table, oldRecord) => onDeleteRef.current?.(table, oldRecord),
+            (table, oldRecord) => {
+                // A refresh that started before this DELETE may still contain
+                // the row; cancel its result so it cannot restore the row that
+                // is removed locally below. The coalesced refresh scheduled by
+                // `refresh()` then reconciles from fresh data.
+                requestSeqRef.current++;
+                onDeleteRef.current?.(table, oldRecord);
+            },
         );
 
         return () => {

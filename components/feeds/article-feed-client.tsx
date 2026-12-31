@@ -146,11 +146,18 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
 
     // Remove deleted articles immediately, including ones in already-loaded
     // pages beyond the first page that the targeted refetch does not touch.
+    // Deleting a row inside the loaded window shifts later rows up by one, so
+    // shrink `endOffset` to keep the next `loadMore("later")` from skipping a
+    // surviving article.
     const handleDelete = useCallback((table: string, oldRecord: Record<string, unknown>) => {
         if (table !== "articles" || typeof oldRecord.id !== "string") return;
         const deletedId = oldRecord.id;
+        const wasLoaded = articles.some((article) => article.id === deletedId);
         setArticles((previous) => previous.filter((article) => article.id !== deletedId));
-    }, []);
+        if (wasLoaded) {
+            setEndOffset((end) => Math.max(0, end - 1));
+        }
+    }, [articles]);
 
     const { invalidate } = useCoalescedRealtimeRefresh({
         refetch: refetchInitial,
