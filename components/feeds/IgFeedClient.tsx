@@ -124,14 +124,13 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         try {
             const next = await loadInstagramPage(page.nextCursor, selected);
             if (id !== requestId.current) return;
-            latestPageLoadedAtRef.current = Math.max(latestPageLoadedAtRef.current, next.loadedAt);
             setPage((previous) => {
                 const seen = new Set(previous.posts.map((post) => post.id));
                 return {
                     posts: [...previous.posts, ...next.posts.filter((post) => !seen.has(post.id))],
                     hasMore: next.hasMore,
                     nextCursor: next.nextCursor,
-                    loadedAt: Math.max(previous.loadedAt, next.loadedAt),
+                    loadedAt: previous.loadedAt,
                 };
             });
         } catch (err) {
