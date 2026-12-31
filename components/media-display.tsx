@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { AspectRatio } from '@/components/ui/aspect-ratio';
 import { cn } from '@/lib/utils';
+import type { ResolvedMedia } from '@/lib/MediaUtils';
 
 interface MediaDisplayProps {
   type: "image" | "video";
@@ -61,33 +62,45 @@ export function MediaDisplay({ type, src, alt, className }: MediaDisplayProps) {
   );
 }
 
-// Enhanced version for Instagram media with fallback support
-interface InstagramMedia {
-  local_media_url?: string | null;
-  media_url: string;
-  local_thumbnail_url?: string | null;
-  thumbnail_url?: string | null;
-  download_status?: string;
-}
-
 interface InstagramMediaProps {
-  media: InstagramMedia;
+  media: ResolvedMedia;
   type: "image" | "video";
   alt?: string;
   className?: string;
 }
 
 export function InstagramMediaDisplay({ media, type, alt, className }: InstagramMediaProps) {
+  // Create priority list of URLs to try
+  const urlOptions = [media.url, media.fallbackUrl].filter(Boolean) as string[];
+
+  // Remount the player when the resolved URL list changes (for example after
+  // a realtime refresh replaces the media payload) so a post that had fallen
+  // back to its secondary URL starts again from the new primary URL.
+  return (
+    <InstagramMediaPlayer
+      key={urlOptions.join("\n")}
+      urlOptions={urlOptions}
+      posterUrl={media.posterUrl}
+      type={type}
+      alt={alt}
+      className={className}
+    />
+  );
+}
+
+interface InstagramMediaPlayerProps {
+  urlOptions: string[];
+  posterUrl?: string;
+  type: "image" | "video";
+  alt?: string;
+  className?: string;
+}
+
+function InstagramMediaPlayer({ urlOptions, posterUrl, type, alt, className }: InstagramMediaPlayerProps) {
   const [hasError, setHasError] = useState(false);
   const [currentUrlIndex, setCurrentUrlIndex] = useState(0);
 
-  // Create priority list of URLs to try
-  const urlOptions = [
-    media.local_media_url && media.download_status === 'completed' ? media.local_media_url : null,
-    media.media_url
-  ].filter(Boolean) as string[];
-
-  const currentUrl = urlOptions[currentUrlIndex] || media.media_url;
+  const currentUrl = urlOptions[currentUrlIndex] || urlOptions[0];
 
   const handleError = () => {
     // Try next URL option if available
@@ -117,7 +130,7 @@ export function InstagramMediaDisplay({ media, type, alt, className }: Instagram
           className="h-full w-full object-cover"
           // preload="metadata"
           preload="none"
-          poster={media.local_thumbnail_url || media.thumbnail_url || undefined}
+          poster={posterUrl}
         >
           Your browser does not support the video tag.
         </video>

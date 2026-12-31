@@ -3,7 +3,17 @@ export interface MediaItem {
   media_url: string;
   local_thumbnail_url?: string | null;
   thumbnail_url?: string | null;
-  download_status?: string;
+  download_status?: string | null;
+}
+
+/** Server-resolved render URLs for a single media item. */
+export interface ResolvedMedia {
+  /** Best available URL, resolved server-side (local CDN copy when downloaded, otherwise the Instagram URL). */
+  url: string;
+  /** Original Instagram URL, used as fallback when the primary URL fails to load. */
+  fallbackUrl?: string;
+  /** Poster frame for videos. */
+  posterUrl?: string;
 }
 
 /**
@@ -42,16 +52,9 @@ export function isMediaLocallyAvailable(media: MediaItem): boolean {
 /**
  * Get media loading strategy (for progressive loading)
  */
-export function getMediaLoadingStrategy(media: MediaItem): {
-  primaryUrl: string;
-  fallbackUrl?: string;
-  isLocal: boolean;
-} {
-  const isLocal = isMediaLocallyAvailable(media);
-  
-  return {
-    primaryUrl: getPreferredMediaUrl(media),
-    fallbackUrl: isLocal ? media.media_url : undefined,
-    isLocal,
-  };
+export function getMediaLoadingStrategy(media: MediaItem): string[] {
+  const primaryUrl = getPreferredMediaUrl(media);
+  return isMediaLocallyAvailable(media) && media.media_url !== primaryUrl
+    ? [primaryUrl, media.media_url]
+    : [primaryUrl];
 }

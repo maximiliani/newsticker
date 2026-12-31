@@ -72,8 +72,17 @@ export async function loadArticlePage(offset: number, from?: string, to?: string
         }));
 }
 
+export interface InitialArticlePage {
+    articles: FeedArticle[];
+    offset: number;
+    timezone: string;
+    today: string;
+    /** Server timestamp (ms) of when this snapshot read started. */
+    loadedAt: number;
+}
+
 /** Start close to today, leaving a couple of earlier articles available for context. */
-export async function loadInitialArticlePage(from?: string, to?: string): Promise<{ articles: FeedArticle[]; offset: number; timezone: string; today: string }> {
+export async function loadInitialArticlePage(from?: string, to?: string): Promise<InitialArticlePage> {
     const supabase = await createClient();
     const now = new Date();
     const { data: setting, error: timezoneError } = await supabase
@@ -101,6 +110,9 @@ export async function loadInitialArticlePage(from?: string, to?: string): Promis
         query = query.lte('visibility_from', now.toISOString())
             .or(`visibility_to.is.null,visibility_to.gte.${now.toISOString()}`);
     }
+    // Stamp when the actual article reads start so a slow timezone lookup
+    // cannot give newer article data an older ordering timestamp.
+    const loadedAt = Date.now();
     const { count, error } = await query;
     if (error || count === null) {
         console.error('Failed to locate today in article feed:', error);
@@ -112,5 +124,5 @@ export async function loadInitialArticlePage(from?: string, to?: string): Promis
         offset = Math.max(0, offset - ARTICLE_PAGE_SIZE);
         articles = await loadArticlePage(offset, from, to);
     }
-    return { articles, offset, timezone, today };
+    return { articles, offset, timezone, today, loadedAt };
 }

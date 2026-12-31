@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/hooks/use-auth";
 import { CreateArticleButton } from "@/features/articles/components/create-article-button";
-import { createClient } from "@/lib/supabase/client";
 import { NewsPreview } from "@/components/news-preview";
-import { loadArticlePage } from "@/features/articles/services/feed-actions";
+import { useCoalescedRealtimeRefresh, type RefreshContext } from "@/lib/hooks/use-coalesced-refresh";
+import { useLiveServerSnapshot, type SnapshotMeta } from "@/lib/hooks/use-live-server-snapshot";
+import { loadArticlePage, loadInitialArticlePage } from "@/features/articles/services/feed-actions";
 import { ARTICLE_PAGE_SIZE, FeedArticle } from "@/features/articles/services/feed-types";
 import { eventDateKey, zonedLocalToIso } from "@/lib/utils/event-datetime";
 import { toast } from "sonner";
@@ -21,18 +21,50 @@ interface Props {
     initialOffset: number;
     timezone: string;
     initialToday: string;
+    initialLoadedAt: number;
     from?: string;
     to?: string;
+}
+
+interface ArticleFeedSnapshot extends SnapshotMeta {
+    range: string;
+    articles: FeedArticle[];
+    offset: number;
+    today: string;
+    timezone: string;
+}
+
+function articlePageSignature(articles: FeedArticle[], offset: number): string {
+    return articles.map((a) => `${a.id}:${a.modifiedAt?.getTime()}:${a.sortAt.getTime()}`).join("|") + `|${offset}`;
 }
 
 /**
  * Client side of the article feed: header, auto-refresh, realtime updates,
  * and infinite scrolling on top of the server-rendered first page.
  */
-export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles, initialOffset, timezone, initialToday, from, to }: Readonly<Props>) {
+export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialArticles: serverArticles, initialOffset: serverOffset, timezone: serverTimezone, initialToday: serverToday, initialLoadedAt, from, to }: Readonly<Props>) {
     const { user } = useAuth();
-    const router = useRouter();
     const t = useTranslations("Articles");
+    const range = `${from}|${to}`;
+    const serverSnapshot = useMemo<ArticleFeedSnapshot>(() => ({
+        loadedAt: initialLoadedAt,
+        range,
+        articles: serverArticles,
+        offset: serverOffset,
+        today: serverToday,
+        timezone: serverTimezone,
+    }), [initialLoadedAt, range, serverArticles, serverOffset, serverTimezone, serverToday]);
+    // Effective first-page data: the server-rendered page, overridden by
+    // realtime refetches ordered by server start time. A snapshot from a
+    // different date range is ignored so changing the range in the calendar
+    // filter always shows the freshly rendered server data for the new range.
+    const { snapshot, commit } = useLiveServerSnapshot(serverSnapshot);
+    const live = snapshot.range === range ? snapshot : null;
+    const initialArticles = live?.articles ?? serverArticles;
+    const initialOffset = live?.offset ?? serverOffset;
+    const initialToday = live?.today ?? serverToday;
+    const timezone = live?.timezone ?? serverTimezone;
+
     const [articles, setArticles] = useState(initialArticles);
     const [hasMore, setHasMore] = useState(initialArticles.length >= ARTICLE_PAGE_SIZE);
     const [offset, setOffset] = useState(initialOffset);
@@ -52,9 +84,13 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
     const prependHeightRef = useRef<number | null>(null);
     const generationRef = useRef(0);
     const rangeRef = useRef(`${from}|${to}`);
+    const activeRangeRef = useRef(range);
+    useLayoutEffect(() => {
+        activeRangeRef.current = range;
+    }, [range]);
 
     // Reset to the fresh first page only when it actually changed, keeping loaded pages otherwise.
-    const signature = initialArticles.map((a) => `${a.id}:${a.modifiedAt?.getTime()}:${a.sortAt.getTime()}`).join("|") + `|${from}|${to}|${initialOffset}`;
+    const signature = `${articlePageSignature(initialArticles, initialOffset)}|${from}|${to}`;
     const previousSignatureRef = useRef(signature);
     const focusedDayRef = useRef(today);
     useEffect(() => {
@@ -84,30 +120,66 @@ export function ArticleFeedClient({ feedTitle, createTitle, emptyText, initialAr
         return () => clearInterval(timer);
     }, [timezone]);
 
-    useEffect(() => {
-        const interval = setInterval(() => {
-            if (document.visibilityState === "visible") router.refresh();
-        }, 5 * 60 * 1000);
-        return () => clearInterval(interval);
-    }, [router]);
+    // Targeted refetch of the first page instead of a full-page server
+    // re-render (router.refresh()). The freshness guard ensures only the
+    // latest request commits; a newer server snapshot or range change also
+    // invalidates in-flight results.
+    const refetchInitial = useCallback(async ({ isCurrent }: RefreshContext) => {
+        try {
+            const fresh = await loadInitialArticlePage(from, to);
+            const freshRange = `${from}|${to}`;
+            commit({
+                loadedAt: fresh.loadedAt,
+                range: freshRange,
+                articles: fresh.articles,
+                offset: fresh.offset,
+                today: fresh.today,
+                timezone: fresh.timezone,
+            }, {
+                isCurrent,
+                isValid: () => activeRangeRef.current === freshRange,
+            });
+        } catch (err) {
+            console.error("Failed to refresh article feed:", err);
+        }
+    }, [from, to, commit]);
 
+    // Remove deleted articles immediately, including ones in already-loaded
+    // pages beyond the first page that the targeted refetch does not touch.
+    // Deleting a row inside the loaded window shifts later rows up by one, so
+    // shrink `endOffset` to keep the next `loadMore("later")` from skipping a
+    // surviving article.
+    const handleDelete = useCallback((table: string, oldRecord: Record<string, unknown>) => {
+        if (table !== "articles" || typeof oldRecord.id !== "string") return;
+        const deletedId = oldRecord.id;
+        const wasLoaded = articles.some((article) => article.id === deletedId);
+        // Discard any pagination request that started before this delete: its
+        // absolute `endOffset` write would otherwise overwrite the decrement
+        // below, and a page fetched before the delete can count a row that no
+        // longer exists.
+        generationRef.current++;
+        setArticles((previous) => previous.filter((article) => article.id !== deletedId));
+        if (wasLoaded) {
+            setEndOffset((end) => Math.max(0, end - 1));
+        }
+    }, [articles]);
+
+    const { invalidate } = useCoalescedRealtimeRefresh({
+        refetch: refetchInitial,
+        channelName: "articles_changes",
+        tables: ["articles"],
+        onDelete: handleDelete,
+        // Article visibility flips by clock time (visibility_from/to) without
+        // a database write, so no realtime event fires — keep the shorter
+        // 5-minute fallback this feed had before.
+        fallbackIntervalMs: 5 * 60_000,
+    });
+
+    // Invalidate any in-flight refresh from old inputs when the calendar range
+    // or the server snapshot changes.
     useEffect(() => {
-        const supabase = createClient();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const channel = supabase
-            .channel('articles_changes')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, () => {
-                if (timer) clearTimeout(timer);
-                timer = setTimeout(() => {
-                    if (document.visibilityState === "visible") router.refresh();
-                }, 2000);
-            })
-            .subscribe();
-        return () => {
-            if (timer) clearTimeout(timer);
-            supabase.removeChannel(channel);
-        };
-    }, [router]);
+        invalidate();
+    }, [range, serverSnapshot.loadedAt, invalidate]);
 
     const loadMore = useCallback(async (direction: "earlier" | "later") => {
         if (loadingRef.current || (direction === "later" ? !hasMore : offset === 0)) return;

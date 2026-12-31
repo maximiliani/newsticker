@@ -3,25 +3,7 @@ import {Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious,
 import {formatDate} from "@/utils/utils";
 import Autoplay from "embla-carousel-autoplay";
 import Image from "next/image";
-
-export interface IGPostData {
-    id: string;
-    username: string;
-    userAvatar: string;
-    location?: string;
-    media: {
-        type: "image" | "video";
-        url: string;
-        // Add the properties that InstagramMediaDisplay expects
-        media_url: string;
-        thumbnail_url?: string | null;
-        local_media_url?: string | null;
-        local_thumbnail_url?: string | null;
-        download_status?: string;
-    }[];
-    caption?: string;
-    postedAt: Date;
-}
+import type {IGPostData} from "@/features/instagram/services/feed-types";
 
 export function IGPost({post}: {post: IGPostData}) {
     return (
