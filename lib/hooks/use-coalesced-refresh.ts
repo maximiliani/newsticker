@@ -15,7 +15,18 @@ export interface RefreshContext {
     isCurrent: () => boolean;
 }
 
-export type RealtimeTable = string | { table: string; event?: "*" | "INSERT" | "UPDATE" | "DELETE" };
+export type RealtimeTable =
+    | string
+    | {
+        table: string;
+        event?: "*" | "INSERT" | "UPDATE" | "DELETE";
+        /**
+         * Columns included in the change payload. Defaults to the full row
+         * (minus columns the subscribing role cannot select). Use this to
+         * keep sensitive columns out of public subscriptions entirely.
+         */
+        select?: string[];
+    };
 
 interface Options {
     /** Performs the actual (targeted) refresh. Use `isCurrent` before committing the result. */
@@ -54,11 +65,12 @@ function subscribeToTables(
     // One channel per table so a binding for an unpublished/invalid table
     // cannot reject delivery for the other tables.
     return tables.map((entry) => {
-        const { table, event = "*" } = typeof entry === "string" ? { table: entry } : entry;
+        const { table, event = "*", select } = typeof entry === "string" ? { table: entry } : entry;
         const topic = `${channelName}-${table}-${++channelSequence}`;
+        const binding = { event, schema: "public", table, ...(select ? { select } : {}) };
         return supabase
             .channel(topic)
-            .on("postgres_changes", { event, schema: "public", table }, (payload) => {
+            .on("postgres_changes", binding, (payload) => {
                 if (payload.eventType === "DELETE") {
                     onDelete(table, payload.old as Record<string, unknown>);
                 }

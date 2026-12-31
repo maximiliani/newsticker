@@ -50,7 +50,13 @@ export function SneakPeekClient({ initial, from }: { initial: UpcomingEventsPage
         // Also watch subscription metadata so colour/name edits refresh the
         // panel without waiting for the fallback interval.
         channelName: "calendar_events_changes",
-        tables: ["calendar_events", "calendar_subscriptions"],
+        // Only the public metadata columns are needed as a refresh trigger;
+        // keep private fields (ical_url, CalDAV URLs, vault_secret_id) out of
+        // the browser payload entirely.
+        tables: [
+            "calendar_events",
+            { table: "calendar_subscriptions", select: ["id", "name", "color"] },
+        ],
         onDelete: handleDelete,
     });
 
