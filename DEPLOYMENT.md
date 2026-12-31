@@ -2,6 +2,8 @@
 
 This project supports multiple deployment methods: **Official Supabase Self-Hosting** (recommended), **Local Docker**, and **Vercel**.
 
+Running or building the application requires Node.js 22.12 or later.
+
 ## Quick Start
 
 ### Official Supabase Self-Hosting (Recommended)
