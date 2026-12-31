@@ -168,6 +168,10 @@ export function useCoalescedRealtimeRefresh({
         };
 
         const scheduleRefresh = () => {
+            // Keep an already armed timer instead of rescheduling it, so a
+            // continuous stream of events cannot postpone the refresh forever.
+            // Later events simply coalesce into the existing deadline.
+            if (timer) return;
             schedule(Math.max(COALESCE_MS, minIntervalMs - (Date.now() - lastRefreshAtRef.current)));
         };
 
