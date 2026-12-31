@@ -3,7 +3,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { getMediaLoadingStrategy, getPreferredThumbnailUrl } from "@/lib/MediaUtils";
 import { z } from "zod";
-import { INSTAGRAM_PAGE_SIZE, type IGPostData, type InstagramFeedCursor, type InstagramFeedPage } from "./feed-types";
+import { INSTAGRAM_PAGE_SIZE, type IGPostData, type InstagramAccountsSnapshot, type InstagramFeedCursor, type InstagramFeedPage } from "./feed-types";
 
 const feedRows = z.array(z.object({
     id: z.string().regex(/^\d+$/),
@@ -22,15 +22,19 @@ const feedRows = z.array(z.object({
     })),
 }));
 
-export async function loadInstagramAccounts(): Promise<string[]> {
+export async function loadInstagramAccounts(): Promise<InstagramAccountsSnapshot> {
     const supabase = await createClient();
+    const loadedAt = Date.now();
     const { data, error } = await supabase.from("public_instagram_accounts")
         .select("username").order("username");
     if (error) {
         console.error("Failed to load Instagram accounts:", error);
         throw new Error("Failed to load Instagram accounts");
     }
-    return (data ?? []).map((account) => account.username).filter(Boolean);
+    return {
+        usernames: (data ?? []).map((account) => account.username).filter(Boolean),
+        loadedAt,
+    };
 }
 
 export async function loadInstagramPage(cursor: InstagramFeedCursor | null = null, users: string[] = []): Promise<InstagramFeedPage> {
@@ -48,6 +52,7 @@ export async function loadInstagramPage(cursor: InstagramFeedCursor | null = nul
     `);
     if (users.length) query = query.in("instagram_accounts.username", users);
     if (cursor) query = query.or(`timestamp.lt.${cursor.timestamp},and(timestamp.eq.${cursor.timestamp},id.lt.${cursor.id})`);
+    const loadedAt = Date.now();
     const { data, error } = await query
         .order("timestamp", { ascending: false })
         .order("id", { ascending: false })
@@ -78,5 +83,6 @@ export async function loadInstagramPage(cursor: InstagramFeedCursor | null = nul
         posts,
         hasMore: rows.length > INSTAGRAM_PAGE_SIZE,
         nextCursor: last ? { timestamp: last.timestamp, id: last.id } : null,
+        loadedAt,
     };
 }

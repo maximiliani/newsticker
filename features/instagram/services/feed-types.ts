@@ -21,8 +21,16 @@ export interface InstagramFeedCursor {
     id: string;
 }
 
+export interface InstagramAccountsSnapshot {
+    usernames: string[];
+    /** Server timestamp (ms) of when the accounts query started. */
+    loadedAt: number;
+}
+
 export interface InstagramFeedPage {
     posts: IGPostData[];
     hasMore: boolean;
     nextCursor: InstagramFeedCursor | null;
+    /** Server timestamp (ms) of when the page query started. */
+    loadedAt: number;
 }

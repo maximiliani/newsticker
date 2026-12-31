@@ -13,20 +13,10 @@ import RefreshInstagramFeedsButton from "@/features/instagram/components/refresh
 interface IgFeedClientProps {
     initialPage: InstagramFeedPage;
     availableUsers: string[];
+    initialAccountsLoadedAt: number;
 }
 
-function instagramPageSignature(page: InstagramFeedPage): string {
-    return page.posts.map((post) => [
-        post.id,
-        post.postedAt.getTime(),
-        post.username,
-        post.userAvatar,
-        post.caption ?? "",
-        post.media.map((media) => `${media.type}:${media.url}:${media.fallbackUrl ?? ""}:${media.posterUrl ?? ""}`).join(","),
-    ].join(":")).join("|") + `|${page.hasMore}|${page.nextCursor ? `${page.nextCursor.timestamp}:${page.nextCursor.id}` : ""}`;
-}
-
-export function IgFeedClient({ initialPage, availableUsers: initialAvailableUsers }: IgFeedClientProps) {
+export function IgFeedClient({ initialPage, availableUsers: initialAvailableUsers, initialAccountsLoadedAt }: IgFeedClientProps) {
     const t = useTranslations("Instagram");
     const [page, setPage] = useState(initialPage);
     const [availableUsers, setAvailableUsers] = useState(initialAvailableUsers);
@@ -40,18 +30,17 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
     const loadingRef = useRef(false);
     const selectionKey = selected.join("\0");
     const previousSelectionKeyRef = useRef(selectionKey);
-    const serverPageSignatureRef = useRef(instagramPageSignature(initialPage));
-    const serverUsersSignatureRef = useRef(initialAvailableUsers.join("\0"));
+    const latestPageLoadedAtRef = useRef(initialPage.loadedAt);
+    const latestAccountsLoadedAtRef = useRef(initialAccountsLoadedAt);
 
-    // Consume updated server-provided account lists after navigation, but only
-    // when their content actually changed so an identity-only prop update from
-    // a parent re-render cannot overwrite a fresher background fetch.
+    // Adopt updated server-provided account lists only when their query
+    // started later than the latest applied snapshot, so a stale render cannot
+    // overwrite a fresher background fetch.
     useEffect(() => {
-        const signature = initialAvailableUsers.join("\0");
-        if (signature === serverUsersSignatureRef.current) return;
-        serverUsersSignatureRef.current = signature;
+        if (initialAccountsLoadedAt <= latestAccountsLoadedAtRef.current) return;
+        latestAccountsLoadedAtRef.current = initialAccountsLoadedAt;
         setAvailableUsers(initialAvailableUsers);
-    }, [initialAvailableUsers]);
+    }, [initialAvailableUsers, initialAccountsLoadedAt]);
 
     /**
      * Loads the first page for the given account filter. Background refreshes
@@ -70,7 +59,12 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         // intact and only clear it once a refresh actually succeeds.
         if (!silent) setError(false);
         loadInstagramPage(null, users)
-            .then((result) => { if (isStillCurrent()) { setPage(result); setError(false); } })
+            .then((result) => {
+                if (!isStillCurrent()) return;
+                latestPageLoadedAtRef.current = result.loadedAt;
+                setPage(result);
+                setError(false);
+            })
             .catch((err) => {
                 console.error("Failed to load Instagram feed:", err);
                 if (!silent && isStillCurrent()) setError(true);
@@ -101,13 +95,12 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         }
     }, [selectionKey, loadFirstPage]);
 
-    // Adopt a genuinely changed server-rendered first page (for example after
-    // a router.refresh), comparing content signatures so an identity-only prop
-    // update from a parent re-render cannot overwrite live-refreshed data.
+    // Adopt a genuinely newer server-rendered first page (for example after
+    // a router.refresh), ordered by read-start timestamp so a delayed server
+    // render cannot overwrite fresher live-refreshed data.
     useEffect(() => {
-        const signature = instagramPageSignature(initialPage);
-        if (signature === serverPageSignatureRef.current) return;
-        serverPageSignatureRef.current = signature;
+        if (initialPage.loadedAt <= latestPageLoadedAtRef.current) return;
+        latestPageLoadedAtRef.current = initialPage.loadedAt;
         if (selectionKey) return;
         requestId.current++;
         loadingRef.current = false;
@@ -131,9 +124,15 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
         try {
             const next = await loadInstagramPage(page.nextCursor, selected);
             if (id !== requestId.current) return;
+            latestPageLoadedAtRef.current = Math.max(latestPageLoadedAtRef.current, next.loadedAt);
             setPage((previous) => {
                 const seen = new Set(previous.posts.map((post) => post.id));
-                return { posts: [...previous.posts, ...next.posts.filter((post) => !seen.has(post.id))], hasMore: next.hasMore, nextCursor: next.nextCursor };
+                return {
+                    posts: [...previous.posts, ...next.posts.filter((post) => !seen.has(post.id))],
+                    hasMore: next.hasMore,
+                    nextCursor: next.nextCursor,
+                    loadedAt: Math.max(previous.loadedAt, next.loadedAt),
+                };
             });
         } catch (err) {
             console.error("Failed to load more Instagram posts:", err);
@@ -164,8 +163,11 @@ export function IgFeedClient({ initialPage, availableUsers: initialAvailableUser
     const refetchInBackground = useCallback(async ({ isCurrent }: RefreshContext) => {
         reloadInitial({ silent: true, isCurrent });
         try {
-            const users = await loadInstagramAccounts();
-            if (isCurrent()) setAvailableUsers(users);
+            const accounts = await loadInstagramAccounts();
+            if (isCurrent() && accounts.loadedAt > latestAccountsLoadedAtRef.current) {
+                latestAccountsLoadedAtRef.current = accounts.loadedAt;
+                setAvailableUsers(accounts.usernames);
+            }
         } catch (err) {
             console.error("Failed to refresh Instagram accounts:", err);
         }
